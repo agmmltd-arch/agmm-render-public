@@ -1,0 +1,72 @@
+name: AGMM hailmary sheets
+run-name: AGMM hailmary sheets ${{ inputs.label }}
+# Review tool (3 Dec 2026): contact sheets and full-size stills cut from a finished par5 master, so the picture is judged from frames without any media work on a Mac.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: par5 run id that holds the hailmary-<label> artifact, required: true }
+      label: { description: label of that run, required: true }
+      step: { description: seconds between sheet frames, required: false, default: '0.5' }
+      stills: { description: 'comma-separated seconds for full-size stills (jpg)', required: false, default: '' }
+      spans: { description: 'dense spans a-b (every frame at 15 fps) for motion review, comma-separated e.g. 0-2.6,13-17', required: false, default: '' }
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sheets:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Runtime
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 pillow
+      - name: Fetch the master
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.run_id }}" -R "${{ github.repository }}" -n "hailmary-${{ inputs.label }}" -D art
+          ls -la art
+      - name: Sheets and stills
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          python3 - <<'PY'
+          import subprocess, json, os
+          from PIL import Image, ImageDraw
+          src = "art/FINAL.mp4"
+          dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src], capture_output=True, text=True).stdout)
+          info = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate,bit_rate", "-of", "json", src], capture_output=True, text=True).stdout
+          open("out/probe.json", "w").write(info); print(info, dur)
+          def grab(t, w, h, path):
+              subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-ss", "%.3f" % t, "-i", src, "-frames:v", "1", "-vf", "scale=%d:%d:flags=lanczos" % (w, h), path], check=True)
+          def sheet(ts, name, W=270, H=480, per=8):
+              rows = (len(ts) + per - 1) // per
+              im = Image.new("RGB", (W * per, H * rows), "black")
+              for i, t in enumerate(ts):
+                  grab(t, W, H, "f.png"); f = Image.open("f.png").convert("RGB"); d = ImageDraw.Draw(f); d.rectangle([0, 0, 50, 13], fill="black"); d.text((3, 1), "%.2f" % t, fill="white")
+                  im.paste(f, ((i % per) * W, (i // per) * H))
+              im.save(name, quality=86)
+          step = float("${{ inputs.step }}")
+          ts = [round(i * step, 3) for i in range(int(dur / step) + 1) if i * step < dur - 0.05]
+          for k in range(0, len(ts), 32):
+              sheet(ts[k:k + 32], "out/sheet_%02d.jpg" % (k // 32))
+          for sp in [s for s in "${{ inputs.spans }}".split(",") if s.strip()]:
+              a, b = [float(x) for x in sp.split("-")]
+              tt = [round(a + i / 15.0, 3) for i in range(int((b - a) * 15) + 1)]
+              for k in range(0, len(tt), 40):
+                  sheet(tt[k:k + 40], "out/span_%s_%02d.jpg" % (sp.replace(".", "p"), k // 40), W=216, H=384, per=10)
+          for s in [x for x in "${{ inputs.stills }}".split(",") if x.strip()]:
+              t = float(s); subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-ss", "%.3f" % t, "-i", src, "-frames:v", "1", "-q:v", "2", "out/still_%s.jpg" % s.replace(".", "p")], check=True)
+          PY
+          cp art/qa/qa.json art/qa/sheet.jpg art/gate-input/whisper.json art/gate-input/beats.jpg out/ 2>/dev/null || true
+          cp art/qa.txt out/ 2>/dev/null || true
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sheets-${{ inputs.label }}
+          path: out
+          retention-days: 7
