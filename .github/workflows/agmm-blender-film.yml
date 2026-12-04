@@ -57,7 +57,7 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          n = max(1, min(60, int(os.environ["CHUNKS"])))
+          n = max(1, min(128, int(os.environ["CHUNKS"])))
           a = max(1, min(12, int(os.environ["AS"])))
           print("items=" + json.dumps([{"chunk": c, "n": n} for c in range(n)], separators=(",", ":")))
           print("asegs=" + json.dumps([{"seg": i, "n": a} for i in range(a)], separators=(",", ":")))
