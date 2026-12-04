@@ -409,7 +409,7 @@ jobs:
           ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,r_frame_rate,nb_frames -of json result/FINAL.mp4 > result/final_probe.json
           cat result/final_probe.json
           # 4. review: whole-film contact sheet (every 6th frame), stills of every shot, the sound reports
-          mkdir -p allf; ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf "select=not(mod(n\,6))" -vsync 0 -start_number 0 allf/x%05d.png
+          mkdir -p allf; ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf "select=not(mod(n\,6))" -fps_mode passthrough -start_number 0 allf/x%05d.png
           python3 - <<'PY'
           import os, glob
           for i, p in enumerate(sorted(glob.glob("allf/x*.png"))):
