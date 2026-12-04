@@ -1,0 +1,334 @@
+name: AGMM blender pour
+run-name: AGMM blender pour ${{ inputs.label }}
+# Proof test (4 Dec 2026): can a free, scripted Blender pipeline make a coin pour off a tipper look real?
+# Blender 5.2.5 LTS (tarball sha256-checked, cached), Bullet rigid-body bake on one runner per shot, Cycles CPU + OIDN
+# render split across a frame-chunk matrix, ffmpeg + contact sheets in assemble, plus an EEVEE-headless side check.
+# The scene scripts come from the PRIVATE repo via the read-only deploy key (same as agmm-hailmary-par5).
+# Nothing renders on the Mac; no media is committed here. HDRI is a Poly Haven CC0 file fetched at run time.
+on:
+  workflow_dispatch:
+    inputs:
+      private_commit: { description: 40-hex commit of agmm-video-render holding the scripts, required: true }
+      project_path: { description: folder inside that commit, required: false, default: hailmary/H03/blender-pour }
+      label: { description: short label (bp-1 ... or smoke-N), required: true }
+      shots: { description: 'comma list of shots: close,wide', required: false, default: 'close,wide' }
+      close_coins: { description: true-scale rigid-body coins in the close sim, required: false, default: '10000' }
+      wide_grains: { description: macro grains (rafts of ~10 coins) in the wide sim, required: false, default: '12000' }
+      sim_end: { description: last simulated frame (shot is 31-150), required: false, default: '150' }
+      close_substeps: { description: 'rigid body substeps per frame for close (empty = script default 60)', required: false, default: '' }
+      wide_substeps: { description: 'rigid body substeps per frame for wide (empty = script default 20)', required: false, default: '' }
+      frames: { description: 'frames to render, e.g. 31-150 or 31,76,121', required: false, default: '31-150' }
+      res: { description: resolution WxH, required: false, default: '540x960' }
+      samples: { description: Cycles samples (adaptive + OIDN), required: false, default: '32' }
+      chunks: { description: render jobs per shot, required: false, default: '6' }
+      eevee: { description: 'yes = run the EEVEE headless side check', required: false, default: 'yes' }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-blender-pour-${{ inputs.label }}
+  cancel-in-progress: false
+env:
+  BLV: 5.2.5
+  BLSHA: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
+jobs:
+  plan:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      shots: ${{ steps.p.outputs.shots }}
+      items: ${{ steps.p.outputs.items }}
+    steps:
+      - id: p
+        env:
+          SHOTS: ${{ inputs.shots }}
+          CHUNKS: ${{ inputs.chunks }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          shots = [s.strip() for s in os.environ["SHOTS"].split(",") if s.strip() in ("close", "wide")]
+          n = max(1, min(20, int(os.environ["CHUNKS"])))
+          print("shots=" + json.dumps(shots, separators=(",", ":")))
+          print("items=" + json.dumps([{"shot": s, "chunk": c, "n": n} for s in shots for c in range(n)], separators=(",", ":")))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  bake:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shot: ${{ fromJSON(needs.plan.outputs.shots) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender-dl
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
+      - name: Blender (download once, sha256 check, unpack)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+          echo "$BLSHA  $T" | sha256sum -c -
+          tar -xJf "$T" -C "$RUNNER_TEMP"
+          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends time libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null
+          ldd "$RUNNER_TEMP/blender-$BLV-linux-x64/blender" | grep "not found" || true
+          "$RUNNER_TEMP/blender-$BLV-linux-x64/blender" -b --version | head -3
+          nproc; free -g
+      - name: Bake ${{ matrix.shot }}
+        env:
+          SHOT: ${{ matrix.shot }}
+          NC: ${{ inputs.close_coins }}
+          NW: ${{ inputs.wide_grains }}
+          SUBC: ${{ inputs.close_substeps }}
+          SUBW: ${{ inputs.wide_substeps }}
+          END: ${{ inputs.sim_end }}
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          if [ "$SHOT" = close ]; then N=$NC; SUB=$SUBC; else N=$NW; SUB=$SUBW; fi
+          EXTRA=(); [ -n "$SUB" ] && EXTRA=(--substeps "$SUB")
+          T0=$(date +%s)
+          /usr/bin/time -v -o out/bake-$SHOT.rusage "$BL" -b --python-exit-code 1 --python "private/$PP/sim.py" -- \
+            --shot "$SHOT" --n "$N" --end "$END" --out "out/bake-$SHOT.npz" --json "out/bake-$SHOT.json" "${EXTRA[@]}" 2>&1 | tee out/bake-$SHOT.log
+          echo "wall_s=$(( $(date +%s) - T0 ))" | tee -a out/bake-$SHOT.rusage
+          grep -E "Maximum resident|Elapsed" out/bake-$SHOT.rusage
+          ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: bake-${{ inputs.label }}-${{ matrix.shot }}
+          path: out
+          retention-days: 2
+
+  render:
+    needs: [plan, bake]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender-dl
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
+      - name: Blender (download once, sha256 check, unpack) and the CC0 sky
+        run: |
+          set -euo pipefail
+          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+          echo "$BLSHA  $T" | sha256sum -c -
+          tar -xJf "$T" -C "$RUNNER_TEMP"
+          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/sky.hdr" https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/2k/qwantani_noon_puresky_2k.hdr || true
+          echo "HDRI_PATH=$RUNNER_TEMP/sky.hdr" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: bake-${{ inputs.label }}-${{ matrix.item.shot }}
+          path: bake
+      - name: Render ${{ matrix.item.shot }} chunk ${{ matrix.item.chunk }}
+        env:
+          SHOT: ${{ matrix.item.shot }}
+          CI_: ${{ matrix.item.chunk }}
+          CN: ${{ matrix.item.n }}
+          FR: ${{ inputs.frames }}
+          RES: ${{ inputs.res }}
+          SAMP: ${{ inputs.samples }}
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/frames/$SHOT
+          "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- --shot "$SHOT" --bake "bake/bake-$SHOT.npz" \
+            --frames "$FR" --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir "out/frames/$SHOT" \
+            --json "out/render-$SHOT-$CI_.json" 2>&1 | grep -v -E "^(Fra:|Rendered|Sample|Updating|Loading|Synchroniz)" | tee out/render-$SHOT-$CI_.log | tail -200
+          ls out/frames/$SHOT | head
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: frames-${{ inputs.label }}-${{ matrix.item.shot }}-${{ matrix.item.chunk }}
+          path: out
+          retention-days: 2
+
+  eevee:
+    needs: plan
+    if: inputs.eevee == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender-dl
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
+      - name: Blender + Xvfb + Mesa (llvmpipe GL, lavapipe Vulkan)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+          echo "$BLSHA  $T" | sha256sum -c -
+          tar -xJf "$T" -C "$RUNNER_TEMP"
+          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends xvfb xauth mesa-vulkan-drivers libvulkan1 libgl1-mesa-dri libglx-mesa0 libegl-mesa0 libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null
+      - name: EEVEE attempts (each capped at 5 min)
+        env:
+          PP: ${{ inputs.project_path }}
+        run: |
+          set +e
+          mkdir -p out
+          S="private/$PP/eevee_check.py"
+          run() { tag=$1; shift; timeout 300 "$@" --python "$S" -- --out "out/eevee-$tag.png" --json "out/eevee-$tag.json" > "out/eevee-$tag.log" 2>&1; echo "$tag exit=$?" | tee -a out/eevee-summary.txt; tail -25 "out/eevee-$tag.log"; }
+          run bg-only "$BL" -b
+          run xvfb-gl xvfb-run -a -s "-screen 0 1280x1024x24" "$BL" -b --gpu-backend opengl
+          run xvfb-vulkan xvfb-run -a -s "-screen 0 1280x1024x24" "$BL" -b --gpu-backend vulkan
+          cat out/eevee-*.json 2>/dev/null | head -c 4000
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: eevee-${{ inputs.label }}
+          path: out
+          retention-days: 2
+
+  assemble:
+    needs: [plan, bake, render, eevee]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: frames-${{ inputs.label }}-*
+          path: in
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: bake-${{ inputs.label }}-*
+          path: in
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.eevee == 'yes'
+        continue-on-error: true
+        with:
+          name: eevee-${{ inputs.label }}
+          path: in/eevee
+      - name: Runtime (static ffmpeg, Pillow)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install -q pillow
+      - name: Films, contact sheets, stills, timings
+        env:
+          LABEL: ${{ inputs.label }}
+          INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          set -euo pipefail
+          mkdir -p result
+          python3 - <<'PY'
+          import glob, json, os, shutil, subprocess
+          from PIL import Image, ImageDraw, ImageFont
+          FPS, T0 = 30, 31
+          res = {"label": os.environ["LABEL"], "inputs": json.loads(os.environ["INPUTS"]), "bake": {}, "render": [], "eevee": {}}
+          for p in sorted(glob.glob("in/bake-*.json")):
+              d = json.load(open(p)); diag = d.pop("diag", [])
+              d["diag_tail"] = diag[-5:]
+              d["max_out_of_bed"] = max([x["out_of_bed"] for x in diag] or [0])
+              res["bake"][d["shot"]] = d
+              shutil.copy(p, "result/" + os.path.basename(p))
+          for p in sorted(glob.glob("in/bake-*.rusage")):
+              shutil.copy(p, "result/" + os.path.basename(p))
+          for p in sorted(glob.glob("in/render-*.json")):
+              res["render"].append(json.load(open(p)))
+          for p in sorted(glob.glob("in/eevee/*.json")):
+              res["eevee"][os.path.basename(p)] = json.load(open(p))
+          for p in glob.glob("in/eevee/*.txt") + glob.glob("in/eevee/*.log"):
+              shutil.copy(p, "result/" + os.path.basename(p))
+          try:
+              font = ImageFont.load_default(size=18)
+          except TypeError:
+              font = ImageFont.load_default()
+          for shot in ("wide", "close"):
+              fr = sorted(glob.glob(f"in/frames/{shot}/f*.png"))
+              if not fr:
+                  continue
+              nums = [int(os.path.basename(f)[1:5]) for f in fr]
+              contiguous = nums == list(range(nums[0], nums[0] + len(nums)))
+              if contiguous and len(nums) >= 10:
+                  subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-framerate", str(FPS), "-start_number", str(nums[0]),
+                                  "-i", f"in/frames/{shot}/f%04d.png", "-c:v", "libx264", "-crf", "14", "-preset", "slow",
+                                  "-pix_fmt", "yuv420p", f"result/{shot}.mp4"], check=True)
+              pick = [f for f, n in zip(fr, nums) if (n - nums[0]) % 4 == 0] if len(fr) > 12 else fr
+              cols = 6 if len(pick) > 8 else max(1, len(pick))
+              im0 = Image.open(pick[0]); tw = 180; th = int(im0.height * tw / im0.width)
+              rows = (len(pick) + cols - 1) // cols
+              sheet = Image.new("RGB", (cols * tw, rows * th), (0, 0, 0))
+              for k, f in enumerate(pick):
+                  n = int(os.path.basename(f)[1:5])
+                  im = Image.open(f).convert("RGB").resize((tw, th), Image.LANCZOS)
+                  dr = ImageDraw.Draw(im)
+                  dr.rectangle([0, 0, tw, 22], fill=(0, 0, 0))
+                  dr.text((4, 2), f"f{n:03d} t={(n - T0) / FPS:.2f}s", fill=(255, 255, 0), font=font)
+                  sheet.paste(im, ((k % cols) * tw, (k // cols) * th))
+              sheet.save(f"result/{shot}_contact.jpg", quality=90)
+              want = [76, 106, 136]
+              stills = [f for f, n in zip(fr, nums) if n in want] or [fr[len(fr) // 4], fr[len(fr) // 2], fr[3 * len(fr) // 4]]
+              for f in stills[:3]:
+                  shutil.copy(f, f"result/{shot}_still_{os.path.basename(f)}")
+              # also the first rendered frame in full for smoke runs
+              if len(fr) <= 12:
+                  for f in fr:
+                      shutil.copy(f, f"result/{shot}_{os.path.basename(f)}")
+          for shot in ("wide", "close"):
+              per = [x for r in res["render"] if r["shot"] == shot for x in r["frames"]]
+              if per:
+                  ss = sorted(x["s"] for x in per)
+                  res.setdefault("render_summary", {})[shot] = {"frames": len(per), "s_per_frame_median": ss[len(ss) // 2],
+                      "s_per_frame_max": ss[-1], "render_s_total": round(sum(ss), 1)}
+          json.dump(res, open("result/timings.json", "w"), indent=1)
+          print(json.dumps({k: v for k, v in res.items() if k not in ("render",)}, indent=1)[:6000])
+          PY
+          ls -la result
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: blender-pour-${{ inputs.label }}
+          path: result
+          retention-days: 7
