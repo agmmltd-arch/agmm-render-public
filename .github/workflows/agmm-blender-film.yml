@@ -393,7 +393,13 @@ jobs:
           # 2. the Alfred ending: join its segments, normalise to the same encode
           for f in $(ls in/aseg/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > alist.txt
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i alist.txt -an -vf "scale=1080:1920:flags=lanczos,fps=30" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred.mp4
-          printf "file '%s'\nfile '%s'\n" "$PWD/blender.mp4" "$PWD/alfred.mp4" > list.txt
+          # the old ending's last 'loop' seconds replay the OLD opening (a penny macro) for a seamless reel loop; swap
+          # them for this film's own first frames so the loop lands on the tipper hook instead
+          read KEEP LOOPF < <(python3 -c "import json;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-26.4-L, round(L*30)))")
+          echo "alfred keep $KEEP s, loop tail $LOOPF frames"
+          ffmpeg -nostdin -y -loglevel error -i alfred.mp4 -t "$KEEP" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred_cut.mp4
+          ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i in/frames/f%04d.png -frames:v "$LOOPF" -vf "scale=1080:1920:flags=lanczos" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv loop.mp4
+          printf "file '%s'\nfile '%s'\nfile '%s'\n" "$PWD/blender.mp4" "$PWD/alfred_cut.mp4" "$PWD/loop.mp4" > list.txt
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i list.txt -c copy picture.mp4
           ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 picture.mp4 | tee result/picture_frames.txt
           # 3. sound: CC0 effects stem for the Blender half, merged into the voice build's mix (voice, beds, Alfred cues)
