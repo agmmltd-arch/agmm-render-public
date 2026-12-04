@@ -1,0 +1,71 @@
+name: AGMM blender film probe
+run-name: AGMM blender film probe ${{ inputs.label }}
+# Cheap probe for the H03 Blender film (4 Dec 2026): what the CC0 Quaternius files contain once Blender imports them,
+# and frames of the approved old H03 cut around the Alfred hand-off. Nothing is rendered on the Mac; no media is committed.
+on:
+  workflow_dispatch:
+    inputs:
+      private_commit: { description: 40-hex commit of agmm-video-render holding the scripts, required: true }
+      project_path: { description: folder inside that commit, required: false, default: hailmary/H03/blender-film }
+      label: { description: short label, required: true }
+      old_run: { description: par5 run id of the approved old cut, required: false, default: '47245851149' }
+      old_label: { description: label of that run, required: false, default: h03-real-fin2 }
+permissions:
+  contents: read
+  actions: read
+env:
+  BLV: 5.2.5
+  BLSHA: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
+jobs:
+  probe:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender-dl
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
+      - name: Blender
+        run: |
+          set -euo pipefail
+          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+          echo "$BLSHA  $T" | sha256sum -c -
+          tar -xJf "$T" -C "$RUNNER_TEMP"
+          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+      - name: Humans (CC0 Quaternius) and probe
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cd "private/${{ inputs.project_path }}" && python3 fetch_humans.py && cd -
+          "$BL" -b --python-exit-code 1 --python "private/${{ inputs.project_path }}/probe.py" -- "private/${{ inputs.project_path }}/assets/3d/humans" out/probe.json 2>&1 | grep -v -E "^(Fra:|Sample)" | tail -60
+      - name: Old cut frames around the hand-off
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.old_run }}" -R "${{ github.repository }}" -n "hailmary-${{ inputs.old_label }}" -D old
+          ls -la old
+          for t in 0.0 0.5 24.0 24.6 25.0 25.4 25.8 26.0 26.2 26.3 26.4 26.5 26.6 26.8 27.0 27.2; do ffmpeg -nostdin -y -loglevel error -ss $t -i old/FINAL.mp4 -frames:v 1 -vf scale=360:640 out/old_$t.jpg; done
+          ffprobe -v error -show_entries stream=codec_type,width,height,r_frame_rate,nb_frames -of compact old/FINAL.mp4 | tee out/old_probe.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: probe-${{ inputs.label }}
+          path: out
+          retention-days: 3
