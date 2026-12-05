@@ -22,6 +22,7 @@ on:
       sim_k: { description: drawn coins per m3 of main flow in the sim, required: false, default: '20000' }
       people: { description: 1 = build the people, required: false, default: '1' }
       mblur: { description: 1 = motion blur, required: false, default: '1' }
+      tlimit: { description: Cycles time limit per frame in seconds (sampling), required: false, default: '200' }
       old_commit: { description: commit of agmm-video-render with the approved old film folder (Alfred ending, voice build), required: false, default: 61980cc77131ef58da5431017fb20c23908e9577 }
       old_path: { description: old film folder, required: false, default: hailmary/H03/film-real-final }
       voice_run_id: { description: voicefree-chatterbox run id, required: false, default: '47172022094' }
@@ -186,6 +187,7 @@ jobs:
           DEN: ${{ inputs.density }}
           PPL: ${{ inputs.people }}
           MB: ${{ inputs.mblur }}
+          TL: ${{ inputs.tlimit }}
           MODE: ${{ inputs.mode }}
           CUTF: ${{ needs.plan.outputs.cutf }}
         run: |
@@ -194,7 +196,7 @@ jobs:
           if [ "$MODE" = film ] && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-$((CUTF - 1))"; fi
           "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- --sim sim/sim.npz \
             --frames "$FR" --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir out/frames \
-            --json "out/render-$CI_.json" --density "$DEN" --people "$PPL" --mblur "$MB" 2>&1 \
+            --json "out/render-$CI_.json" --density "$DEN" --people "$PPL" --mblur "$MB" --tlimit "$TL" 2>&1 \
             | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-$CI_.log | tail -150
           ls out/frames | head -40
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -428,6 +430,51 @@ jobs:
           P="private/$PP"
           mkdir -p result
           N=$(ls in/frames/f*.png | wc -l); echo "blender frames: $N"
+          # a draft renders below 1080: bring the Blender frames to 1080x1920 so overlays, the Alfred segments and the master match
+          W0=$(python3 -c "from PIL import Image;import glob;print(Image.open(sorted(glob.glob('in/frames/f*.png'))[0]).size[0])")
+          if [ "$W0" != 1080 ]; then
+            mkdir -p f1080
+            ffmpeg -nostdin -y -loglevel error -start_number 0 -i in/frames/f%04d.png -vf "scale=1080:1920:flags=lanczos" -start_number 0 f1080/f%04d.png
+            rm -f in/frames/f*.png; mv f1080/f*.png in/frames/; echo "scaled $W0 -> 1080"
+          fi
+          # every-frame review: contact sheets of the Blender half (8 x 6, 240x426 thumbs, frame + shot burned in) and the
+          # automatic anomaly list from the render jsons
+          python3 - <<'PY'
+          import glob, json, os
+          from PIL import Image, ImageDraw, ImageFont
+          per = {}
+          for p in glob.glob("in/timings/*render-*.json"):
+              for x in json.load(open(p))["frames"]:
+                  per[x["f"]] = x
+          fr = sorted(int(os.path.basename(p)[1:5]) for p in glob.glob("in/frames/f*.png"))
+          os.makedirs("result/sheets", exist_ok=True)
+          tw, th, C, R = 240, 426, 8, 6
+          try: font = ImageFont.truetype(os.environ.get("FONT", ""), 22)
+          except Exception: font = ImageFont.load_default()
+          for si in range(0, len(fr), C * R):
+              chunk = fr[si:si + C * R]
+              sh = Image.new("RGB", (C * tw, R * th), (20, 20, 20))
+              d = ImageDraw.Draw(sh)
+              for k, f in enumerate(chunk):
+                  im = Image.open("in/frames/f%04d.png" % f).convert("RGB").resize((tw, th), Image.LANCZOS)
+                  x, y = (k % C) * tw, (k // C) * th
+                  sh.paste(im, (x, y))
+                  lab = "%d %s" % (f, per.get(f, {}).get("shot", "?"))
+                  flag = any(key in per.get(f, {}) for key in ("under_slab", "coins_below_floor", "people_hidden_in_view", "check_error"))
+                  d.rectangle([x, y, x + tw - 1, y + 28], fill=(160, 0, 0) if flag else (0, 0, 0))
+                  d.text((x + 6, y + 3), lab + ("  !" if flag else ""), fill=(255, 255, 255), font=font)
+                  d.rectangle([x, y, x + tw - 1, y + th - 1], outline=(60, 60, 60))
+              sh.save("result/sheets/sheet_%02d_f%04d-%04d.jpg" % (si // (C * R) + 1, chunk[0], chunk[-1]), quality=88)
+          rows = []
+          for f in fr:
+              x = per.get(f, {})
+              a = {k: x[k] for k in ("under_slab", "coins_below_floor", "people_hidden", "people_hidden_in_view", "check_error") if k in x}
+              rows.append({"f": f, "shot": x.get("shot"), "s": x.get("s"), "coins": x.get("coins"), **a})
+          json.dump(rows, open("result/frames_check.json", "w"), indent=1)
+          flagged = [r for r in rows if any(k in r for k in ("under_slab", "coins_below_floor", "people_hidden_in_view", "check_error"))]
+          print("sheets", len(glob.glob("result/sheets/*.jpg")), "frames", len(fr), "flagged", len(flagged))
+          for r in flagged[:80]: print(json.dumps(r)[:300])
+          PY
           # 1. captions, counter, outline on the Blender frames (1080x1920)
           python3 "$P/post.py" overlay in/frames in/timings film/assets/timeline.json "$FONT" ov
           ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
