@@ -1,0 +1,134 @@
+name: h03 bf2 listen
+run-name: h03 bf2 listen (opening line + AI sentence, as in the film)
+# bf-2 follow-up (5 Dec 2026): the owner chooses by ear. From run 47518223636: build the films for the approved pack, candidate a, and b1
+# (pack a with the liveliest P1 take, p1b t1, which missed the speaker-similarity floor by 0.006), then render voice-only WAVs of the opening
+# line and the first P6 sentence exactly as the film cuts and paces them. Voice audio is never uploaded in clear from this public repo
+# (voicefree-chatterbox rule): the WAVs are encrypted to the operator's RSA key; pack b1 is encrypted with VOICEFREE_PASS as a drop-in pack.
+on:
+  push:
+    branches: [adam/h03-bf2-voice]
+    paths: ['.github/workflows/h03-bf2-listen.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  PRIV_COMMIT: e5dd1dba556db5403632c8d812d447675ddd767b
+  BF2_RUN: '47518223636'
+  OLD_RUN: '47172022094'
+  OLD_LABEL: H03v-real-1796321807
+jobs:
+  listen:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - name: Film folder, bf-2 commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ env.PRIV_COMMIT }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: priv_new
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            hailmary/H03/film-real-final
+      - name: Runtime (static ffmpeg as the film voice job)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 numpy scipy pillow
+      - name: Decrypt packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          R=agmmltd-arch/agmm-render-public
+          dec() { mkdir -p "$RUNNER_TEMP/$3"; gh run download "$1" -R $R -n "$2" -D "$RUNNER_TEMP/enc_$3"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/enc_$3/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/$3"; }
+          dec "$OLD_RUN" "voicefree-chatterbox-$OLD_LABEL-ENC" old
+          dec "$BF2_RUN" "voicefree-chatterbox-H03bf2a-$BF2_RUN-ENC" a
+          dec "$BF2_RUN" bf2-synth-p1b-ENC p1b
+          cp -r "$RUNNER_TEMP/a" "$RUNNER_TEMP/b1"; rm -f "$RUNNER_TEMP"/b1/P1.t*
+          cp "$RUNNER_TEMP"/p1b/P1.t1.* "$RUNNER_TEMP/b1/"
+          python3 - <<'PY'
+          import json, os
+          R = os.environ["RUNNER_TEMP"]
+          src = json.load(open(R + "/p1b/results.json")); row = next(r for r in src["takes"] if r["key"] == "P1" and r["take"] == 1)
+          res = json.load(open(R + "/b1/results.json"))
+          res["takes"] = [r for r in res["takes"] if r["key"] != "P1"] + [row]; res["takes"].sort(key=lambda r: int(r["key"][1:]))
+          res["label"] = "H03bf2b1"; res["assembled_from"]["P1"] = ["p1b", 1]
+          json.dump(res, open(R + "/b1/results.json", "w"), indent=1)
+          print("b1 takes", [(r["key"], r["take"]) for r in res["takes"]])
+          PY
+      - name: Film builds + voice-only renders of the opening line and the first P6 sentence
+        run: |
+          set -euo pipefail
+          cp -r priv_new/hailmary/H03/film-real-final "$RUNNER_TEMP/tpl"
+          (cd "$RUNNER_TEMP/tpl" && python3 fetch_3d.py > "$RUNNER_TEMP/fetch.log" 2>&1)
+          mkdir -p "$RUNNER_TEMP/listen"
+          for n in old a b1; do
+            rm -rf "$RUNNER_TEMP/f_$n"; cp -r "$RUNNER_TEMP/tpl" "$RUNNER_TEMP/f_$n"
+            (cd "$RUNNER_TEMP/f_$n" && NO_FETCH=1 python3 build_film.py --voice "$RUNNER_TEMP/$n" --pick "" > build.log 2>&1)
+            echo "== $n"; grep -E "^HOOK PAUSE|^V4 PACE P1" "$RUNNER_TEMP/f_$n/build.log" || true
+          done
+          python3 - <<'PY'
+          import json, os, subprocess
+          R = os.environ["RUNNER_TEMP"]; out = R + "/listen"
+          names = {"old": "approved", "a": "cand_a", "b1": "cand_b1"}
+          for n, lab in names.items():
+              d = R + "/f_" + n; B = json.load(open(d + "/BUILD.json")); T = json.load(open(d + "/assets/timeline.json"))
+              w1 = [w for w in T["words"] if w["p"] == "P1"]; w6 = [w for w in T["words"] if w["p"] == "P6"]
+              end6 = next(w["e"] for w in w6 if w["w"].endswith("."))
+              wins = {"1_opening": (0.0, w1[-1]["e"] + 0.35), "2_ai_sentence": (w6[0]["s"] - 0.25, end6 + 0.35)}
+              for tag, (t0, t1) in wins.items():
+                  vo = [c for c in B["vo"] if c["at"] < t1 and c["at"] + (c["out"] - c["in"]) > t0]
+                  ins, fl = [], []
+                  for i, c in enumerate(vo):
+                      ins += ["-i", os.path.join(d, c["file"])]
+                      fl.append("[%d:a]atrim=%.3f:%.3f,asetpts=PTS-STARTPTS,volume=%.2fdB,afade=t=in:d=0.008,afade=t=out:st=%.3f:d=0.012,adelay=%d:all=1[v%d]" % (
+                          i, c["in"], c["out"], c["gain_db"], max(0.0, c["out"] - c["in"] - 0.012), int(round(c["at"] * 1000)), i))
+                  fc = ";".join(fl) + ";" + "".join("[v%d]" % i for i in range(len(vo))) + "amix=inputs=%d:normalize=0:duration=longest,atrim=%.3f:%.3f,asetpts=PTS-STARTPTS[o]" % (len(vo), t0, t1)
+                  dst = "%s/%s_%s.wav" % (out, tag, lab)
+                  subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y"] + ins + ["-filter_complex", fc, "-map", "[o]", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", dst], check=True)
+                  print(tag, lab, "window %.2f-%.2f s" % (t0, t1), "clips", len(vo))
+              print(lab, json.dumps({"total": T["total"], "world_at": T["world_at"], "p1_span_s": round(w1[-1]["e"] - w1[0]["s"], 3),
+                                     "p1_span_wpm": round(len(w1) * 60 / (w1[-1]["e"] - w1[0]["s"]), 1), "p2_first_s": [w for w in T["words"] if w["p"] == "P2"][0]["s"]}))
+          PY
+          ls -la "$RUNNER_TEMP/listen"
+      - name: Encrypt (listening WAVs to the operator's key; pack b1 as a drop-in pack)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAl/ZYY8wYHgXBAPuNSxoV
+          syxhM7tSkR39ccNwk3oKRna7Tkni+WMdRiiGLrZ6ZDGf6EY3ENHvG21mmQB7l/f1
+          SvH55/kpNMqWslZz73Y/GXQUflTxZkQvszaxJPm6d7mYR/brmDWI6D7+d3z7XQ/d
+          +r0Q4uheDoF1pfx4dp6abX0SVIC1JXmnhPKgZ8zLOYJ+mdGjOCBpCaZbGEjlnYbs
+          9e+9ueZvDe25r0Rj3N+WqXKQaab/6xhSRUm/E89NnfFdGzSmU/piRasArern9Age
+          mvXNZS7Xs/eQtqZd5FETdtNhZP/W69/4k20THtaXAI5SeWSjWe28FQZUUvimMDkK
+          qze98+mApKvW5n0rQ5uNqh/y6sNwiUcNbPJCYRqC8ZjTKd0fJlY5NNV94hO6OIZ9
+          5LyDQthoiZOxXgzHjoToSu4d5821ynNBA8/rX9n62Z+9/m1vAjYtLXDpnkplqXtf
+          fl/h1f2QA7iUpWHhHibDnxTE+Sp8Lo1D5AN+cH/sK1pDAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep" "$RUNNER_TEMP/up"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/listen" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/listen.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+          tar -C "$RUNNER_TEMP/b1" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/synth-pack.enc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: h03bf2-listen
+          path: ${{ runner.temp }}/rep
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H03bf2b1-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/synth-pack.enc
+          retention-days: 14
