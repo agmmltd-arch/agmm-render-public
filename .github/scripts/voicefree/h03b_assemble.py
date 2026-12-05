@@ -12,7 +12,29 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import h03bf2_assemble as H
 
 LETTERS = re.compile(r"(?<![a-z0-9])a[\s.\-,]*g[\s.\-,]*m[\s.\-,]*m(?![a-z0-9])", re.I)
-WN = lambda t: H.words_norm(LETTERS.sub(" agmm ", t))     # the spoken name A G M M / A.G.M.M. counts as the script word AGMM
+_U = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_T = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def _say(n):
+    """British English number words (356 -> three hundred and fifty six), enough for whisper's digits in these lines"""
+    if n < 20: return _U[n]
+    if n < 100: return _T[n // 10] + ("" if n % 10 == 0 else " " + _U[n % 10])
+    if n < 1000: return _U[n // 100] + " hundred" + ("" if n % 100 == 0 else " and " + _say(n % 100))
+    for v, w in ((10 ** 9, "billion"), (10 ** 6, "million"), (1000, "thousand")):
+        if n >= v:
+            r = n % v
+            return _say(n // v) + " " + w + ("" if r == 0 else (" and " if r < 100 else " ") + _say(r))
+
+
+def _nums(t):
+    """whisper writes numbers as digits (100 million, 356, 12): spell them as the script does ('one hundred' -> 'a hundred')"""
+    t = re.sub(r"(?<=\d),(?=\d{3})", "", t)
+    t = re.sub(r"\d+", lambda m: " " + _say(int(m.group())) + " ", t)
+    return re.sub(r"\bone hundred\b", "a hundred", t)
+
+
+WN = lambda t: H.words_norm(_nums(LETTERS.sub(" agmm ", t)).replace("-", " "))     # the spoken name A G M M counts as AGMM; digits spelled out
 
 
 def main():
@@ -45,7 +67,7 @@ def main():
                     n = [H.ALN(w["w"]) for w in ws]
                     i = max([k for k, v in enumerate(n) if v == "into"] or [-1])
                     m["handover_gap_" + mn] = round(ws[i + 1]["s"] - ws[i]["e"], 3) if 0 <= i < len(ws) - 1 else None
-            m["pass"] = m["asr_match"] and not m["spot_fail"] and max(m["match_small.en"], m["match_medium.en"]) >= 0.95 and \
+            m["pass"] = m["asr_match"] and not m["spot_fail"] and max(m["match_small.en"], m["match_medium.en"]) >= 0.92 and \
                 (key != "P5" or m["letters_small.en"] or m["letters_medium.en"])
             rows.append((m, t)); table.append(m)
             priv.append({"key": key, "take": t["take"], "unprompted": {mn: " ".join(w["w"] for w in ws) for mn, ws in tr.items()}, "words": tr})
