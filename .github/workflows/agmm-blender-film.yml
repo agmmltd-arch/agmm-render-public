@@ -29,6 +29,7 @@ on:
       alfred_segs: { description: parallel segments for the Alfred ending, required: false, default: '4' }
       reuse_frames_run: { description: 'run id of an earlier film run whose Blender frames to reuse (mix/post only)', required: false, default: '' }
       reuse_alfred_run: { description: 'run id of an earlier film run whose Alfred segments to reuse', required: false, default: '' }
+      base_frames_run: { description: 'run id whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
 permissions:
   contents: read
   actions: read
@@ -331,16 +332,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REUSE: ${{ inputs.reuse_frames_run }}
           RA: ${{ inputs.reuse_alfred_run }}
+          BASE: ${{ inputs.base_frames_run }}
         run: |
           set -euo pipefail
-          mkdir -p in
+          mkdir -p in in/frames in/timings
+          if [ -n "$BASE" ]; then
+            # patch run: every frame from the base run first, then this run's re-rendered frames on top
+            gh run download "$BASE" -R "${{ github.repository }}" -p "frames-*" -D inbase
+            find inbase -name "f*.png" -exec mv {} in/frames/ \;
+            for j in $(find inbase -name "render-*.json"); do cp "$j" "in/timings/base-$(basename "$j")"; done
+            echo "base frames: $(ls in/frames | wc -l)"
+          fi
           if [ -n "$REUSE" ]; then
             gh run download "$REUSE" -R "${{ github.repository }}" -p "frames-*" -D inraw
           else
             gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "frames-${{ inputs.label }}-*" -D inraw || true
           fi
-          mkdir -p in/frames in/timings
-          find inraw -name "f*.png" -exec mv {} in/frames/ \; 2>/dev/null || true
+          find inraw -name "f*.png" -exec mv -f {} in/frames/ \; 2>/dev/null || true
           find inraw -name "render-*.json" -exec cp {} in/timings/ \; 2>/dev/null || true
           find inraw -name "render-*.log" -exec cp {} in/timings/ \; 2>/dev/null || true
           ls in/frames | wc -l
