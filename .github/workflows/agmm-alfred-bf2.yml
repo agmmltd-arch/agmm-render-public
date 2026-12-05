@@ -17,7 +17,7 @@ on:
       voice_run_id: { description: voicefree-chatterbox run id, required: false, default: '47172022094' }
       voice_label: { description: label of that run, required: false, default: H03v-real-1796321807 }
       alfred_segs: { description: parallel segments, required: false, default: '4' }
-      cut: { description: film second where the Blender half ends, required: false, default: '26.4' }
+      cut: { description: "film second where the Blender half ends; 'auto' = from the timeline (choreo.p.cut, world_at - 1.05 on a frame)", required: false, default: auto }
 permissions:
   contents: read
   actions: read
@@ -63,6 +63,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/voice"
           openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/vpack/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/voice"
       - name: Build the film on the voice (timeline, captions, mix plan, film.html)
+        env:
+          H03_CUT: ${{ inputs.cut }}
         run: |
           set -euo pipefail
           cp -r "private/${{ inputs.project_path }}" film
@@ -71,7 +73,7 @@ jobs:
           python3 - <<'PY'
           import json
           t = json.load(open('assets/timeline.json')); c = t['choreo']['t']
-          print('total', t['total'], 'world_at', t['world_at'])
+          print('total', t['total'], 'world_at', t['world_at'], 'CUT', t['choreo']['p']['cut'], 'ink_at', t['ink_at'])
           print({k: v for k, v in c.items() if k.startswith('q_') or k in ('iris_begin', 'eye', 'belly_on', 'reveal_end', 'banner', 'point_url', 'wave')})
           print([(w['w'], w['s']) for w in t['words'] if w['p'] in ('P5', 'P6', 'P7')])
           PY
@@ -121,7 +123,6 @@ jobs:
           node "$RUNNER_TEMP/of/node_modules/playwright-core/cli.js" install chromium-headless-shell 2>&1 | tail -2
       - name: Render the Alfred ending, segment ${{ matrix.item.seg }}
         env:
-          CUT: ${{ inputs.cut }}
           MODE: ${{ inputs.mode }}
           SFPS: ${{ inputs.stills_fps }}
         run: |
@@ -129,7 +130,7 @@ jobs:
           cd film
           FPS=30; [ "$MODE" = stills ] && FPS="$SFPS"
           read A B < <(python3 -c "
-          import json; T=json.load(open('assets/timeline.json'))['total']; c=float('$CUT'); fr=30
+          import json; tl=json.load(open('assets/timeline.json')); T=tl['total']; c=float(tl['choreo']['p']['cut']); fr=30
           f0=int(round(c*fr)); f1=int(round(T*fr)); n=${{ matrix.item.n }}; i=${{ matrix.item.seg }}
           cuts=[f0+round((f1-f0)*k/n) for k in range(n+1)]
           print('%.4f %.4f'%(cuts[i]/fr, cuts[i+1]/fr))")
