@@ -1,0 +1,233 @@
+name: AGMM alfred bf2
+run-name: AGMM alfred bf2 ${{ inputs.mode }} ${{ inputs.label }}
+# H03 bf2 (5 Dec 2026): renders ONLY the Alfred ending (cut .. total) of a film folder, exactly as agmm-blender-film.yml's
+# voice + alfred jobs do (same voice pack, build_film.py, openfilm 0.2.5 patched, ubuntu-22.04, scale 1, x264 crf 14), so its
+# segments can be dropped into a blender film run with reuse_alfred_run=<this run id> (artifacts aseg-<label>-<i>, aseg_<i>.mp4).
+# mode=stills: the same pages at a low frame rate (stills_fps), one contact sheet with each frame's film second.
+# mode=segment: every frame at 30 fps in alfred_segs parallel jobs, plus a contact sheet (every 6th frame) and a 540 preview.
+# Nothing renders on the Mac; no media is committed.
+on:
+  workflow_dispatch:
+    inputs:
+      private_commit: { description: 40-hex commit of agmm-video-render holding the film folder, required: true }
+      project_path: { description: film folder, required: false, default: hailmary/H03/film-bf2-alfred }
+      label: { description: short label, required: true }
+      mode: { description: 'stills | segment', required: false, default: stills }
+      stills_fps: { description: frames per second for mode=stills, required: false, default: '2' }
+      voice_run_id: { description: voicefree-chatterbox run id, required: false, default: '47172022094' }
+      voice_label: { description: label of that run, required: false, default: H03v-real-1796321807 }
+      alfred_segs: { description: parallel segments, required: false, default: '4' }
+      cut: { description: film second where the Blender half ends, required: false, default: '26.4' }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-alfred-bf2-${{ inputs.label }}
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    outputs:
+      asegs: ${{ steps.p.outputs.asegs }}
+    steps:
+      - id: p
+        env:
+          AS: ${{ inputs.alfred_segs }}
+        run: |
+          python3 -c "import json,os; a=max(1,min(12,int(os.environ['AS']))); print('asegs='+json.dumps([{'seg':i,'n':a} for i in range(a)],separators=(',',':')))" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - name: Runtime (static ffmpeg)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 numpy scipy pillow
+      - name: Voice pack (decrypt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.voice_run_id }}" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-${{ inputs.voice_label }}-ENC" -D "$RUNNER_TEMP/vpack"
+          mkdir -p "$RUNNER_TEMP/voice"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/vpack/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/voice"
+      - name: Build the film on the voice (timeline, captions, mix plan, film.html)
+        run: |
+          set -euo pipefail
+          cp -r "private/${{ inputs.project_path }}" film
+          cd film
+          python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" | tail -30
+          python3 - <<'PY'
+          import json
+          t = json.load(open('assets/timeline.json')); c = t['choreo']['t']
+          print('total', t['total'], 'world_at', t['world_at'])
+          print({k: v for k, v in c.items() if k.startswith('q_') or k in ('iris_begin', 'eye', 'belly_on', 'reveal_end', 'banner', 'point_url', 'wave')})
+          print([(w['w'], w['s']) for w in t['words'] if w['p'] in ('P5', 'P6', 'P7')])
+          PY
+          grep -n "iframe" film.html
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: film-${{ inputs.label }}
+          path: film
+          retention-days: 3
+          include-hidden-files: true
+
+  alfred:
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.build.outputs.asegs) }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: film-${{ inputs.label }}
+          path: film
+      - name: Runtime (ffmpeg, Node 22, openfilm 0.2.5 patched as in par5)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/node-v22.12.0-linux-x64/bin:$PATH"
+          npm install --prefix "$RUNNER_TEMP/of" openfilm@0.2.5 --no-audit --no-fund --loglevel=error
+          python3 - <<'PY'
+          import os
+          R = os.environ["RUNNER_TEMP"] + "/of/node_modules/openfilm/src/"
+          def sub(f, a, b):
+              t = open(R + f).read(); assert a in t, (f, a); open(R + f, "w").write(t.replace(a, b))
+          sub("host.mjs", "timeoutMs = 60_000 } = {}) {", "timeoutMs = Number(process.env.OF_FRAME_MS || 60000) } = {}) {")
+          sub("host.mjs", "const CAPTURE_MS = 30_000;", "const CAPTURE_MS = Number(process.env.OF_CAPTURE_MS || 30000);")
+          sub("host.mjs", "waitMs = 10_000, readyMs = READY_MS", "waitMs = Number(process.env.OF_WAIT_MS || 10000), readyMs = READY_MS")
+          sub("host.mjs", "const READY_MS = 60_000;", "const READY_MS = Number(process.env.OF_READY_MS || 60000);")
+          sub("timeline.mjs", "performance.now() - t0 > 10000) throw new Error(`${c.row.src}: window.film", "performance.now() - t0 > 120000) throw new Error(`${c.row.src}: window.film")
+          sub("host.mjs", "...extra];", "...extra, ...(process.env.OF_EXTRA_ARGS ? process.env.OF_EXTRA_ARGS.split(' ') : [])];")
+          print("patched openfilm")
+          PY
+          node "$RUNNER_TEMP/of/node_modules/playwright-core/cli.js" install chromium-headless-shell 2>&1 | tail -2
+      - name: Render the Alfred ending, segment ${{ matrix.item.seg }}
+        env:
+          CUT: ${{ inputs.cut }}
+          MODE: ${{ inputs.mode }}
+          SFPS: ${{ inputs.stills_fps }}
+        run: |
+          set -euo pipefail
+          cd film
+          FPS=30; [ "$MODE" = stills ] && FPS="$SFPS"
+          read A B < <(python3 -c "
+          import json; T=json.load(open('assets/timeline.json'))['total']; c=float('$CUT'); fr=30
+          f0=int(round(c*fr)); f1=int(round(T*fr)); n=${{ matrix.item.n }}; i=${{ matrix.item.seg }}
+          cuts=[f0+round((f1-f0)*k/n) for k in range(n+1)]
+          print('%.4f %.4f'%(cuts[i]/fr, cuts[i+1]/fr))")
+          echo "segment $A - $B at $FPS fps"
+          cat > "$RUNNER_TEMP/run5.mjs" <<JS
+          import { render } from '$RUNNER_TEMP/of/node_modules/openfilm/src/render.mjs';
+          const [dir, a, b, out, fps] = process.argv.slice(2);
+          const t0 = Date.now(); let n = 0;
+          const opts = { scale: 1, fps: Number(fps), out, silent: true, workers: 1, onProgress: () => n++,
+            format: { video: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'], pix: 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p' } };
+          const r = await render([dir, a + '-' + b], opts);
+          console.log(r.lines.join('\\n'));
+          console.log('TIMING frames=' + n + ' wall_s=' + ((Date.now() - t0) / 1000).toFixed(1));
+          JS
+          export OF_FRAME_MS=900000 OF_CAPTURE_MS=300000 OF_WAIT_MS=90000 OF_READY_MS=180000 OF_EXTRA_ARGS="--disable-gpu-watchdog"
+          ok=0
+          for try in 1 2 3 4; do
+            if node "$RUNNER_TEMP/run5.mjs" . "$A" "$B" "../aseg_${{ matrix.item.seg }}.mp4" "$FPS" > render.log 2>&1; then
+              if grep -qE "WebGLProgram: Shader Error|CONTEXT_LOST|[Cc]ontext [Ll]ost|GL broken" render.log; then echo "GL failure, retry"; tail -20 render.log; continue; fi
+              ok=1; break
+            fi
+            echo "attempt $try failed"; tail -25 render.log; sleep 8
+          done
+          tail -4 render.log; grep -iE "error|✗|handover" render.log | head -20 || true; cp render.log "../atiming_${{ matrix.item.seg }}.txt"
+          [ "$ok" = 1 ]
+          echo "$A" > "../astart_${{ matrix.item.seg }}.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: aseg-${{ inputs.label }}-${{ matrix.item.seg }}
+          path: |
+            aseg_*.mp4
+            atiming_*.txt
+            astart_*.txt
+          retention-days: 7
+          if-no-files-found: ignore
+
+  sheet:
+    needs: [build, alfred]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: aseg-${{ inputs.label }}-*
+          path: segs
+          merge-multiple: true
+      - name: Contact sheet (each frame labelled with its film second), phone-size stills, preview
+        env:
+          MODE: ${{ inputs.mode }}
+          SFPS: ${{ inputs.stills_fps }}
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin:$PATH"
+          python3 -m pip install --quiet pillow
+          mkdir -p result fr
+          ls -la segs
+          FPS=30; STEP=6; [ "$MODE" = stills ] && FPS="$SFPS" && STEP=1
+          for f in $(ls segs/aseg_*.mp4 | sort -V); do
+            i=$(basename "$f" .mp4 | sed 's/aseg_//'); A=$(cat "segs/astart_$i.txt")
+            ffmpeg -nostdin -y -loglevel error -i "$f" -vf "select=not(mod(n\,$STEP))" -fps_mode passthrough "fr/s${i}_%04d.png"
+            python3 - "$i" "$A" "$FPS" "$STEP" <<'PY'
+          import glob, os, sys
+          i, A, fps, step = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), int(sys.argv[4])
+          for p in sorted(glob.glob('fr/s%s_*.png' % i)):
+              n = int(p.rsplit('_', 1)[1][:-4]) - 1
+              os.rename(p, 'fr/t%08.3f.png' % (A + n * step / fps))
+          PY
+          done
+          python3 - <<'PY'
+          import glob
+          from PIL import Image, ImageDraw, ImageFont
+          fs = sorted(glob.glob('fr/t*.png'))
+          print(len(fs), 'frames')
+          W, H, C = 270, 480, 8
+          rows = (len(fs) + C - 1) // C
+          sheet = Image.new('RGB', (W * C, H * rows), 'black')
+          try: font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 22)
+          except Exception: font = None
+          for k, p in enumerate(fs):
+              im = Image.open(p).convert('RGB'); t = float(p[4:-4])
+              th = im.resize((W, H), Image.LANCZOS); d = ImageDraw.Draw(th); d.rectangle([0, 0, 92, 28], fill='black'); d.text((4, 2), '%.2f' % t, fill='yellow', font=font)
+              sheet.paste(th, ((k % C) * W, (k // C) * H))
+              im.resize((540, 960), Image.LANCZOS).save('result/still_%06.2f.jpg' % t, quality=86)
+          sheet.save('result/contact_sheet.jpg', quality=86)
+          PY
+          if [ "$MODE" = segment ]; then
+            for f in $(ls segs/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > list.txt
+            ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i list.txt -vf scale=540:960 -c:v libx264 -crf 24 -preset fast -pix_fmt yuv420p result/PREVIEW_540.mp4 || true
+            ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 result/PREVIEW_540.mp4 | tee result/frames.txt || true
+          fi
+          cp segs/atiming_* result/ 2>/dev/null || true
+          ls -la result | head -80
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: alfred-bf2-${{ inputs.label }}
+          path: result
+          retention-days: 7
