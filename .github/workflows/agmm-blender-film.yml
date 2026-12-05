@@ -447,6 +447,43 @@ jobs:
               for x in json.load(open(p))["frames"]:
                   per[x["f"]] = x
           fr = sorted(int(os.path.basename(p)[1:5]) for p in glob.glob("in/frames/f*.png"))
+          # report-only motion checks on 135x240 grey thumbs: d[f] = mean |frame f - frame f-1| (0..255)
+          #   static: a run of > 15 frames (0.5 s) inside one shot with d below STATIC_D (a dead shot)
+          #   pop:    a one-frame spike: d[f] > 3x the median of its neighbours and > POP_D, not on a cut (the frame
+          #           after a cut counts: a shot whose first frame shows the wrong state pops there)
+          import numpy as np
+          STATIC_D, POP_D = 0.6, 6.0
+          g = {f: np.asarray(Image.open("in/frames/f%04d.png" % f).convert("L").resize((135, 240), Image.BILINEAR), np.float32) for f in fr}
+          dd = {f: float(np.abs(g[f] - g[p]).mean()) for p, f in zip(fr, fr[1:]) if f == p + 1}
+          shot = lambda f: per.get(f, {}).get("shot")
+          motion = {}
+          run = []
+          for f in fr + [None]:
+              ok = f is not None and f in dd and dd[f] < STATIC_D and shot(f) == shot(f - 1)
+              if ok:
+                  run.append(f)
+                  continue
+              if len(run) > 15:
+                  for x in run:
+                      motion.setdefault(x, {})["static"] = round(dd[x], 3)
+              run = []
+          for f in fr:
+              if f not in dd or shot(f) != shot(f - 1):
+                  continue
+              nb = [dd[x] for x in range(f - 3, f + 4) if x in dd and x != f and x != f + 1]
+              m = float(np.median(nb)) if nb else 0.0
+              if dd[f] > POP_D and dd[f] > 3 * max(m, 0.5):
+                  motion.setdefault(f, {})["pop"] = round(dd[f], 2)
+          # the first frame of a shot vs its second: a big change there means the first frame shows another state
+          for f in fr:
+              if shot(f) != shot(f - 1) and f + 1 in dd and shot(f + 1) == shot(f):
+                  nb = [dd[x] for x in range(f + 2, f + 6) if x in dd]
+                  m = float(np.median(nb)) if nb else 0.0
+                  if dd[f + 1] > POP_D and dd[f + 1] > 3 * max(m, 0.5):
+                      motion.setdefault(f, {})["pop_first_frame"] = round(dd[f + 1], 2)
+          for f, v in motion.items():
+              per.setdefault(f, {}).update(v)
+          FLAGS = ("under_slab", "coins_below_floor", "check_error", "static", "pop", "pop_first_frame")
           os.makedirs("result/sheets", exist_ok=True)
           tw, th, C, R = 240, 426, 8, 6
           try: font = ImageFont.truetype(os.environ.get("FONT", ""), 22)
@@ -460,7 +497,7 @@ jobs:
                   x, y = (k % C) * tw, (k // C) * th
                   sh.paste(im, (x, y))
                   lab = "%d %s" % (f, per.get(f, {}).get("shot", "?"))
-                  flag = any(key in per.get(f, {}) for key in ("under_slab", "coins_below_floor", "people_hidden_in_view", "check_error"))
+                  flag = any(key in per.get(f, {}) for key in FLAGS)
                   d.rectangle([x, y, x + tw - 1, y + 28], fill=(160, 0, 0) if flag else (0, 0, 0))
                   d.text((x + 6, y + 3), lab + ("  !" if flag else ""), fill=(255, 255, 255), font=font)
                   d.rectangle([x, y, x + tw - 1, y + th - 1], outline=(60, 60, 60))
@@ -468,10 +505,15 @@ jobs:
           rows = []
           for f in fr:
               x = per.get(f, {})
-              a = {k: x[k] for k in ("under_slab", "coins_below_floor", "people_hidden", "people_hidden_in_view", "check_error") if k in x}
-              rows.append({"f": f, "shot": x.get("shot"), "s": x.get("s"), "coins": x.get("coins"), **a})
+              a = {k: x[k] for k in FLAGS if k in x}
+              rows.append({"f": f, "shot": x.get("shot"), "s": x.get("s"), "d": round(dd.get(f, -1.0), 3), "coins": x.get("coins"), **a})
           json.dump(rows, open("result/frames_check.json", "w"), indent=1)
-          flagged = [r for r in rows if any(k in r for k in ("under_slab", "coins_below_floor", "people_hidden_in_view", "check_error"))]
+          flagged = [r for r in rows if any(k in r for k in FLAGS)]
+          st = {}
+          for r in rows:
+              if "static" in r: st[r["shot"]] = st.get(r["shot"], 0) + 1
+          print("MOTION static frames per shot", st, "pops", [r["f"] for r in rows if "pop" in r], "first-frame pops",
+                [r["f"] for r in rows if "pop_first_frame" in r])
           print("sheets", len(glob.glob("result/sheets/*.jpg")), "frames", len(fr), "flagged", len(flagged))
           for r in flagged[:80]: print(json.dumps(r)[:300])
           PY
