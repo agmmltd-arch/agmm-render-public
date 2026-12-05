@@ -540,7 +540,9 @@ jobs:
           I1=$(LUFS mix.wav); G1=$(python3 -c "print(-14-($I1))")
           ffmpeg -nostdin -y -loglevel error -i mix.wav -af "volume=${G1}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled" -c:a pcm_f32le m1.wav
           I2=$(LUFS m1.wav); G2=$(python3 -c "print(-14-($I2))"); echo "master: mix $I1 LUFS, gain $G1, after limit $I2, trim $G2" | tee result/master.txt
-          ffmpeg -nostdin -y -loglevel error -i picture.mp4 -i m1.wav -map 0:v -map 1:a -c:v copy -af "volume=${G2}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled,aresample=48000" -c:a aac -b:a 256k -shortest -movflags +faststart result/FINAL.mp4
+          # the mix (timeline total) can end a few ms before the picture (frames/30): pad the audio with silence and keep
+          # every picture frame (plain -shortest cut 2-6 frames off the end, a different number each run)
+          ffmpeg -nostdin -y -loglevel error -i picture.mp4 -i m1.wav -map 0:v -map 1:a -c:v copy -af "volume=${G2}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled,aresample=48000,apad" -c:a aac -b:a 256k -frames:v "$(cat result/picture_frames.txt)" -shortest -movflags +faststart result/FINAL.mp4
           ffmpeg -nostdin -i result/FINAL.mp4 -af ebur128=peak=true -f null - 2>&1 | grep -E "I:|Peak:|LRA:" | tail -4 | tee -a result/master.txt
           ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,r_frame_rate,nb_frames -of json result/FINAL.mp4 > result/final_probe.json
           cat result/final_probe.json
