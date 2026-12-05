@@ -3,7 +3,7 @@ run-name: AGMM blender film ${{ inputs.mode }} ${{ inputs.label }}
 # H03 "Pennies" rebuilt in Blender (4 Dec 2026). Blender 5.2.5 LTS (sha256-checked, cached), Cycles CPU + OIDN with motion
 # blur, on free ubuntu runners. The coins are simulated in numpy (pilesim.py, one job), the scene is built procedurally
 # per render job from CC0 assets fetched at run time (Poly Haven, Quaternius), frames are split over a chunk matrix.
-# mode=stills: chosen frames only, contact sheet. mode=film: every Blender frame (0 .. 26.4 s), the voice build and the
+# mode=stills: chosen frames only, contact sheet. mode=film: every Blender frame (0 .. the cut, read from film.py / timing.json), the voice build and the
 # approved three.js Alfred ending (rendered from the old film folder exactly as agmm-hailmary-par5 does, ubuntu-22.04),
 # CC0 sound effects, captions, counter, mix and master to -14 LUFS. Scripts come from the PRIVATE repo via the read-only
 # deploy key. Nothing renders on the Mac; no media is committed.
@@ -14,7 +14,7 @@ on:
       project_path: { description: folder inside that commit, required: false, default: hailmary/H03/blender-film }
       label: { description: 'short label (bf-1 ..., or bf-s1 for stills)', required: true }
       mode: { description: 'stills | film', required: false, default: stills }
-      frames: { description: 'film frames: 0-791, or shot ids S01,S02, or mS01 (middle frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS04,mS05,mS06,mS07,mS08,mS09,mS10,mS11,mS12,mS13,mS14,mS15,mS16,mS17,mS18,mS19,mS20,mS21,mS22,mS23' }
+      frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 (middle frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS04,mS05,mS06,mS07,mS08,mS09,mS10,mS11,mS12,mS13,mS14,mS15,mS16,mS17,mS18,mS19,mS20,mS21,mS22,mS23' }
       res: { description: resolution WxH, required: false, default: '540x960' }
       samples: { description: Cycles samples (adaptive + OIDN), required: false, default: '24' }
       chunks: { description: render jobs, required: false, default: '4' }
@@ -48,7 +48,26 @@ jobs:
       items: ${{ steps.p.outputs.items }}
       asegs: ${{ steps.p.outputs.asegs }}
       render: ${{ steps.p.outputs.render }}
+      cut: ${{ steps.c.outputs.cut }}
+      cutf: ${{ steps.c.outputs.cutf }}
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - id: c
+        name: The cut to the Alfred ending (follows the voice, from film.py + timing.json)
+        env:
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          python3 -c "import sys; sys.path.insert(0, 'private/$PP'); import film as F; print('cut=%.6f' % F.CUT_T); print('cutf=%d' % F.CUT_FRAME)" | tee -a "$GITHUB_OUTPUT"
       - id: p
         env:
           CHUNKS: ${{ inputs.chunks }}
@@ -168,10 +187,11 @@ jobs:
           PPL: ${{ inputs.people }}
           MB: ${{ inputs.mblur }}
           MODE: ${{ inputs.mode }}
+          CUTF: ${{ needs.plan.outputs.cutf }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
-          if [ "$MODE" = film ] && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-791"; fi
+          if [ "$MODE" = film ] && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-$((CUTF - 1))"; fi
           "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- --sim sim/sim.npz \
             --frames "$FR" --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir out/frames \
             --json "out/render-$CI_.json" --density "$DEN" --people "$PPL" --mblur "$MB" 2>&1 \
@@ -272,7 +292,7 @@ jobs:
           node "$RUNNER_TEMP/of/node_modules/playwright-core/cli.js" install chromium-headless-shell 2>&1 | tail -2
       - name: Render the Alfred ending, segment ${{ matrix.item.seg }}
         env:
-          CUT: '26.4'
+          CUT: ${{ needs.plan.outputs.cut }}
         run: |
           set -euo pipefail
           cd film
@@ -313,6 +333,9 @@ jobs:
 
   assemble:
     needs: [plan, sim, render, voice, alfred]
+    env:
+      CUT: ${{ needs.plan.outputs.cut }}
+      CUTF: ${{ needs.plan.outputs.cutf }}
     if: always() && needs.plan.result == 'success' && (needs.render.result == 'success' || needs.render.result == 'skipped' || inputs.mode == 'stills')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -397,13 +420,13 @@ jobs:
           N=$(ls in/frames/f*.png | wc -l); echo "blender frames: $N"
           # 1. captions, counter, outline on the Blender frames (1080x1920)
           python3 "$P/post.py" overlay in/frames in/timings film/assets/timeline.json "$FONT" ov
-          ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v 792 -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
+          ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
           # 2. the Alfred ending: join its segments, normalise to the same encode
           for f in $(ls in/aseg/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > alist.txt
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i alist.txt -an -vf "scale=1080:1920:flags=lanczos,fps=30" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred.mp4
           # the old ending's last 'loop' seconds replay the OLD opening (a penny macro) for a seamless reel loop; swap
           # them for this film's own first frames so the loop lands on the tipper hook instead
-          read KEEP LOOPF < <(python3 -c "import json;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-26.4-L, round(L*30)))")
+          read KEEP LOOPF < <(python3 -c "import json;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-float('$CUT')-L, round(L*30)))")
           echo "alfred keep $KEEP s, loop tail $LOOPF frames"
           ffmpeg -nostdin -y -loglevel error -i alfred.mp4 -t "$KEEP" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred_cut.mp4
           ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i in/frames/f%04d.png -frames:v "$LOOPF" -vf "scale=1080:1920:flags=lanczos" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv loop.mp4
