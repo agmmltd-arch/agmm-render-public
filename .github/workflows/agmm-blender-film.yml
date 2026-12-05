@@ -13,7 +13,7 @@ on:
       private_commit: { description: 40-hex commit of agmm-video-render holding the scripts, required: true }
       project_path: { description: folder inside that commit, required: false, default: hailmary/H03/blender-film }
       label: { description: 'short label (bf-1 ..., or bf-s1 for stills)', required: true }
-      mode: { description: 'stills | film', required: false, default: stills }
+      mode: { description: 'stills | film | check (plan + voice build only: prints the cut, the timeline and checks they agree)', required: false, default: stills }
       frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 (middle frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS04,mS05,mS06,mS07,mS08,mS09,mS10,mS11,mS12,mS13,mS14,mS15,mS16,mS17,mS18,mS19,mS20,mS21,mS22,mS23' }
       res: { description: resolution WxH, required: false, default: '540x960' }
       samples: { description: Cycles samples (adaptive + OIDN), required: false, default: '24' }
@@ -81,7 +81,7 @@ jobs:
           a = max(1, min(12, int(os.environ["AS"])))
           print("items=" + json.dumps([{"chunk": c, "n": n} for c in range(n)], separators=(",", ":")))
           print("asegs=" + json.dumps([{"seg": i, "n": a} for i in range(a)], separators=(",", ":")))
-          print("render=" + ("no" if os.environ["REUSE"].strip() else "yes"))
+          print("render=" + ("no" if (os.environ["REUSE"].strip() or os.environ["MODE"] == "check") else "yes"))
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -206,7 +206,7 @@ jobs:
 
   voice:
     needs: plan
-    if: inputs.mode == 'film'
+    if: inputs.mode == 'film' || inputs.mode == 'check'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     outputs:
@@ -246,6 +246,16 @@ jobs:
           python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" | tail -30
           echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
           python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'));print(json.dumps(t['a'])[:1500])"
+          # bf-2: the Blender half's cut (timing.json in the private commit) must be the Alfred build's own cut, to the frame
+          python3 - <<PY
+          import json
+          t = json.load(open('assets/timeline.json'))
+          ac = (t.get('choreo') or {}).get('p', {}).get('cut')
+          bc, bf = float('${{ needs.plan.outputs.cut }}'), int('${{ needs.plan.outputs.cutf }}')
+          print('CUT blender %.3f (frame %d), alfred build %s, total %s' % (bc, bf, ac, t['total']))
+          if ac is not None and round(float(ac) * 30) != bf:
+              raise SystemExit('CUT MISMATCH: timing.json cut frame %d != this voice build %d; re-run film.py retime' % (bf, round(float(ac) * 30)))
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: film-${{ inputs.label }}
@@ -336,7 +346,7 @@ jobs:
     env:
       CUT: ${{ needs.plan.outputs.cut }}
       CUTF: ${{ needs.plan.outputs.cutf }}
-    if: always() && needs.plan.result == 'success' && (needs.render.result == 'success' || needs.render.result == 'skipped' || inputs.mode == 'stills')
+    if: always() && needs.plan.result == 'success' && inputs.mode != 'check' && (needs.render.result == 'success' || needs.render.result == 'skipped' || inputs.mode == 'stills')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:

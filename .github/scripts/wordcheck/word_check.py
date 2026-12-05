@@ -435,6 +435,9 @@ def cmd_read(a):
     for t, r in sorted(res.items()):
         rec = d["takes"].get(t, {})
         print("%-4s %-22s %s%s" % ("PASS" if r["pass"] else "FAIL", t, "; ".join(r["reasons"]) or "all words heard", (" hook_wpm=%s" % rec.get("hook_wpm")) if rec.get("cls") == "hook" else ""))
+        hw = rec.get("hook_wpm") if rec.get("cls") == "hook" else None
+        if hw and not (THR["hook_lo"] <= hw <= THR["hook_hi"]):
+            print("WARN %-22s hook pace %.0f wpm outside %.0f-%.0f (a warning, not a failure)" % (t, hw, THR["hook_lo"], THR["hook_hi"]))
     print("WORDS %s" % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 
@@ -478,7 +481,9 @@ def cmd_pick(a):
             run, label = best[2]["tag"].split(":", 1)
             row = {"run": int(run), "label": label, "key": key, "take": best[2]["take"], "as": 1}
             w = best[2].get("hook_wpm")
-            if best[2]["cls"] == "hook" and w and not (THR["hook_lo"] <= w <= THR["hook_hi"]):
+            if best[2]["cls"] == "hook" and w and not (THR["hook_lo"] <= w <= THR["hook_hi"]) and getattr(a, "hook_pace", "retempo") == "warn":
+                print("WARN hook %s at %.0f wpm is outside %.0f-%.0f (kept as is: --hook-pace warn)" % (key, w, THR["hook_lo"], THR["hook_hi"]))
+            elif best[2]["cls"] == "hook" and w and not (THR["hook_lo"] <= w <= THR["hook_hi"]):
                 if not (0.8 <= 190.0 / w <= 1.3): missing.append(key + "(hook %.0f wpm, tempo change too big)" % w); continue
                 row["post"] = {"tempo": round(190.0 / w, 4), "max_gap": 9}      # pitch-preserving atempo to 190 wpm; gaps kept (the hook pause stays)
             spec.append(row)
@@ -584,7 +589,7 @@ def main():
     r.add_argument("--tag"); r.add_argument("--pick"); r.add_argument("--keys"); r.add_argument("--takes", type=int); r.add_argument("--model", default="large-v3"); r.add_argument("--out", required=True)
     q = sub.add_parser("read"); q.add_argument("words"); q.add_argument("--only"); q.add_argument("--p-min", dest="p_min", type=float); q.add_argument("--p-min-letter", dest="p_min_letter", type=float)
     q.add_argument("--sil-max", dest="sil_max", type=float); q.add_argument("--breath-max", dest="breath_max", type=float)
-    k = sub.add_parser("pick"); k.add_argument("files", nargs="+"); k.add_argument("--spec", help="write the assemble spec [{run,label,key,take,as}] of the best PASSING take per line here"); k.add_argument("--prefer", default="", help="comma list: tags containing one of these rank first among passing takes"); k.add_argument("--exclude", default="", help="comma list of tags (run:label substrings) to ignore")
+    k = sub.add_parser("pick"); k.add_argument("files", nargs="+"); k.add_argument("--spec", help="write the assemble spec [{run,label,key,take,as}] of the best PASSING take per line here"); k.add_argument("--prefer", default="", help="comma list: tags containing one of these rank first among passing takes"); k.add_argument("--exclude", default="", help="comma list of tags (run:label substrings) to ignore"); k.add_argument("--hook-pace", dest="hook_pace", choices=("retempo", "warn"), default="retempo", help="hook outside 185-195 wpm: retempo it to 190 (default) or keep its pace and only warn (H03 bf2 b1: 203 wpm by design)")
     a = ap.parse_args()
     if a.selftest: sys.exit(selftest())
     if a.cmd == "run": return cmd_run(a)
