@@ -1,0 +1,54 @@
+name: agmm voice v3 rekey
+run-name: agmm voice v3 rekey (run 47639914988 pack to the operator key)
+# Re-encrypts the voice pack of run 47639914988 (voice-v3-H03B-v3-ENC, VOICEFREE_PASS) to the operator's RSA public key below, so it can be opened
+# locally without the repo secret. No synthesis, no audio or text in the log; the pack never exists unencrypted outside the runner.
+on:
+  push:
+    branches: [adam/h03b-voice-v3]
+    paths: ['.github/workflows/agmm-voice-v3-rekey.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  SRC_RUN: '47639914988'
+  SRC_ARTIFACT: voice-v3-H03B-v3-ENC
+jobs:
+  rekey:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Decrypt with VOICEFREE_PASS, re-encrypt to the operator key
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "$SRC_RUN" -R agmmltd-arch/agmm-render-public -n "$SRC_ARTIFACT" -D "$RUNNER_TEMP/src"
+          mkdir -p "$RUNNER_TEMP/plain" "$RUNNER_TEMP/rep"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/src/voice-pack.enc" -out "$RUNNER_TEMP/plain/pack.tar"
+          tar -tf "$RUNNER_TEMP/plain/pack.tar" | wc -l
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -in "$RUNNER_TEMP/plain/pack.tar" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -rf "$RUNNER_TEMP/k.bin" "$RUNNER_TEMP/plain"
+          ls -la "$RUNNER_TEMP/rep" | awk '{print $5, $9}'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voice-v3-H03B-v3-REKEY
+          path: ${{ runner.temp }}/rep
+          retention-days: 14
