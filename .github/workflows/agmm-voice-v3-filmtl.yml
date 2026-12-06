@@ -1,5 +1,5 @@
 name: agmm voice v3 film timeline
-run-name: agmm voice v3 film timeline H03Bv3 (tempo 1.0)
+run-name: agmm voice v3 film timeline H03Bv3 fix B, 0.90 s after the hook (tempo 1.0)
 # build_film.py on pack H03Bv3-47644372002 at the private commit below (pace.json tempo_off: no time-stretch), exactly as the film workflow's voice
 # job runs it, to give SHOTS the word timings of the tempo-1.0 film track for film.py retime. Numbers only in this log; the timeline (it holds the
 # script words) leaves the runner encrypted: VOICEFREE_PASS (H03Bv3-film-timeline-ENC) and the operator key (H03Bv3-film-timeline-REKEY).
@@ -11,10 +11,10 @@ permissions:
   contents: read
   actions: read
 env:
-  OLD_COMMIT: 91d35cd5787768406a505f801368322a6841b904
+  OLD_COMMIT: 88571dec54b71066aefe8ec9265cef32544ed62a
   OLD_PATH: hailmary/H03B/film-voice
-  VOICE_RUN: '47644372002'
-  VOICE_LABEL: H03Bv3-47644372002
+  VOICE_RUN: '47645330118'
+  VOICE_LABEL: H03Bv3-47645330118
 jobs:
   timeline:
     if: github.repository == 'agmmltd-arch/agmm-render-public'
