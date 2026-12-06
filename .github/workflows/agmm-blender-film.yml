@@ -245,9 +245,13 @@ jobs:
           set -euo pipefail
           cp -r "private/${{ inputs.old_path }}" film
           cd film
-          python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" | tail -30
+          # the build log holds script text: keep it off the public log (only its exit status and line count)
+          if ! python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" > "$RUNNER_TEMP/build_film.log" 2>&1; then
+            echo "build_film.py failed ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed: script text)"; exit 1
+          fi
+          echo "build_film.py ok ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed)"
           echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
-          python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'));print(json.dumps(t['a'])[:1500])"
+          python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'))"
           # bf-2: the Blender half's cut (timing.json in the private commit) must be the Alfred build's own cut, to the frame
           python3 - <<PY
           import json
@@ -258,12 +262,20 @@ jobs:
           if ac is not None and round(float(ac) * 30) != bf:
               raise SystemExit('CUT MISMATCH: timing.json cut frame %d != this voice build %d; re-run film.py retime' % (bf, round(float(ac) * 30)))
           PY
+      - name: Encrypt the voice build for the next jobs (voice audio, timeline and captions never leave unencrypted)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fenc"
+          tar -cf - film | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/fenc/film.enc"
+          rm -rf film
+          ls -la "$RUNNER_TEMP/fenc"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: film-${{ inputs.label }}
-          path: film
+          name: film-${{ inputs.label }}-ENC
+          path: ${{ runner.temp }}/fenc/film.enc
           retention-days: 3
-          include-hidden-files: true
 
   alfred:
     needs: [plan, voice]
@@ -277,8 +289,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: film-${{ inputs.label }}
-          path: film
+          name: film-${{ inputs.label }}-ENC
+          path: fenc
+      - name: Decrypt the voice build
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in fenc/film.enc | tar -x
+          rm -rf fenc
+          test -f film/assets/timeline.json
       - name: Runtime (ffmpeg, Node 22, openfilm 0.2.5 patched as in par5)
         run: |
           set -euo pipefail
@@ -313,7 +333,7 @@ jobs:
           f0=int(round(c*fr)); f1=int(round(T*fr)); n=${{ matrix.item.n }}; i=${{ matrix.item.seg }}
           cuts=[f0+round((f1-f0)*k/n) for k in range(n+1)]
           print('%.4f %.4f'%(cuts[i]/fr, cuts[i+1]/fr))")
-          echo "segment $A - $B"
+          echo "segment $A - $B"   # times only
           cat > "$RUNNER_TEMP/run5.mjs" <<JS
           import { render } from '$RUNNER_TEMP/of/node_modules/openfilm/src/render.mjs';
           const [dir, a, b, out] = process.argv.slice(2);
@@ -331,16 +351,23 @@ jobs:
               if grep -qE "WebGLProgram: Shader Error|CONTEXT_LOST|[Cc]ontext [Ll]ost|GL broken" render.log; then echo "GL failure, retry"; continue; fi
               ok=1; break
             fi
-            echo "attempt $try failed"; tail -5 render.log; sleep 8
+            echo "attempt $try failed"; grep -E "TIMING|[Ee]rror|failed|timeout" render.log | grep -v "window.film" | cut -c1-200 | tail -5 || true; sleep 8
           done
-          tail -4 render.log; cp render.log "../atiming_${{ matrix.item.seg }}.txt"
+          grep "TIMING" render.log || true; cp render.log "../atiming_${{ matrix.item.seg }}.txt"
           [ "$ok" = 1 ]
+      - name: Encrypt the Alfred segment (captioned picture and its log are script text until the finished film)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aenc"
+          tar -cf - aseg_*.mp4 atiming_*.txt | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/aenc/aseg_${{ matrix.item.seg }}.enc"
+          rm -f aseg_*.mp4 atiming_*.txt
+          ls -la "$RUNNER_TEMP/aenc"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aseg-${{ inputs.label }}-${{ matrix.item.seg }}
-          path: |
-            aseg_*.mp4
-            atiming_*.txt
+          name: aseg-${{ inputs.label }}-${{ matrix.item.seg }}-ENC
+          path: ${{ runner.temp }}/aenc/aseg_${{ matrix.item.seg }}.enc
           retention-days: 4
 
   assemble:
@@ -368,6 +395,7 @@ jobs:
           REUSE: ${{ inputs.reuse_frames_run }}
           RA: ${{ inputs.reuse_alfred_run }}
           BASE: ${{ inputs.base_frames_run }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
         run: |
           set -euo pipefail
           mkdir -p in in/frames in/timings
@@ -389,8 +417,12 @@ jobs:
           ls in/frames | wc -l
           if [ "${{ inputs.mode }}" = film ]; then
             if [ -n "$RA" ]; then gh run download "$RA" -R "${{ github.repository }}" -p "aseg-*" -D araw; else gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "aseg-${{ inputs.label }}-*" -D araw; fi
-            mkdir -p in/aseg; find araw -name "aseg_*.mp4" -exec mv {} in/aseg/ \; ; find araw -name "atiming_*" -exec mv {} in/aseg/ \; ; ls -la in/aseg
-            gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "film-${{ inputs.label }}" -D film
+            mkdir -p in/aseg
+            for e in $(find araw -name "aseg_*.enc"); do openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$e" | tar -x -C in/aseg; done
+            find araw -name "aseg_*.mp4" -exec mv {} in/aseg/ \; ; find araw -name "atiming_*" -exec mv {} in/aseg/ \; ; rm -rf araw; ls -la in/aseg
+            gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "film-${{ inputs.label }}-ENC" -D fenc
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in fenc/film.enc | tar -x; rm -rf fenc
+            test -f film/assets/timeline.json
           fi
       - name: Runtime (static ffmpeg, Pillow, numpy, Inter font)
         run: |
@@ -535,7 +567,7 @@ jobs:
           # 3. sound: CC0 effects stem for the Blender half, merged into the voice build's mix (voice, beds, Alfred cues)
           python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$PWD/sfx_stem.wav"
           python3 "$P/sound.py" merge film "$PWD/sfx_stem.wav" film/mix_blender.json
-          (cd film && python3 mix.py mix_blender.json ../mix.wav)
+          (cd film && python3 mix.py mix_blender.json ../mix.wav > "$RUNNER_TEMP/mix.log" 2>&1) || { echo "mix.py failed (log not printed: voice clip text)"; exit 1; }
           LUFS() { ffmpeg -nostdin -i "$1" -af ebur128=peak=true -f null - 2>&1 | grep -E '^\s+I:' | tail -1 | awk '{print $2}'; }
           I1=$(LUFS mix.wav); G1=$(python3 -c "print(-14-($I1))")
           ffmpeg -nostdin -y -loglevel error -i mix.wav -af "volume=${G1}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled" -c:a pcm_f32le m1.wav
@@ -554,8 +586,10 @@ jobs:
               os.rename(p, "allf/f%04d.png" % (i * 6))
           PY
           python3 "$P/post.py" sheet allf result/contact_sheet.jpg 1
-          cp sfx_stem.wav.json result/sfx_stem_report.json; cp film/mix_blender.json.report.json result/mix_merge_report.json
-          cp film/assets/timeline.json result/timeline.json; cp film/mix_blender.json result/mix.json
+          cp sfx_stem.wav.json result/sfx_stem_report.json
+          # timeline.json / mix.json / the merge report / the Alfred logs carry script words: they stay out of this public
+          # artifact; the numeric shot timing goes in instead
+          python3 -c "import json;t=json.load(open('film/assets/timeline.json'));json.dump({'total':t['total'],'cut':float('$CUT'),'cutf':int('$CUTF'),'loop':t.get('loop')},open('result/timing_numeric.json','w'))"
           ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf scale=540:960 -c:v libx264 -crf 24 -preset slow -c:a aac -b:a 128k result/PREVIEW_540.mp4 || true
           python3 - <<'PY'
           import glob, json
@@ -572,7 +606,7 @@ jobs:
           json.dump({"summary": out, "frames": per}, open("result/timings.json", "w"), indent=1)
           print(json.dumps(out, indent=1)[:3000])
           PY
-          cp in/aseg/atiming_* result/ 2>/dev/null || true
+          grep -h "TIMING" in/aseg/atiming_* > result/alfred_timing.txt 2>/dev/null || true
           ls -la result
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
