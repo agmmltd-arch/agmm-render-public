@@ -1,0 +1,266 @@
+name: agmm voice v3 h30b ab
+run-name: agmm voice v3 H30B owner pick (pack A default settings, pack B exaggeration 0.65), film timelines for both
+# Owner (6 Dec 2026): hook seed 3, P5 seed 7, and "a little more enthusiastic". Pack A = the chosen takes of run 47669126161 (default settings) with
+# the approved H03B P6/P7. Pack B = the same seeds with Chatterbox generate(exaggeration=0.65) (default 0.5; the one setting the owner allowed to
+# change), P6/P7 regenerated at 0.65; one extra hook take at 0.8. Engine, reference, cfg_weight, temperature: unchanged. No tempo change.
+# Both packs go through build_film.py at FILM_COMMIT for SHOTS's timeline. Script, transcripts and audio never reach this log or a plain
+# artifact; the private checkout is done quietly (actions/checkout prints the private commit subject).
+on:
+  push:
+    branches: [adam/h30b-voice-v3]
+    paths: ['.github/workflows/agmm-voice-v3-h30b-ab.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  PRIVATE_COMMIT: b059b54b57437efe2bb4dbc56150ae1ef3652e22     # agmm-video-render adam/h30b-voice: script, request-b, reference, film-voice
+  FOLDER: hailmary/H30B/film-voice
+  A_RUN: '47669126161'
+  REUSE_RUN: '47645330118'
+  REUSE_LABEL: H03Bv3-47645330118
+concurrency:
+  group: agmm-voice-v3-h30b-ab
+  cancel-in-progress: false
+jobs:
+  synth:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    env:
+      PYTHONUNBUFFERED: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/voice-top3
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-v3/"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install (Chatterbox pinned to ab55923c from source; faster-whisper)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 git
+          python -m pip install --upgrade pip numpy soundfile
+          python -m pip install "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217" faster-whisper --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Synthesize and check (numbers only in this log)
+        run: python .github/scripts/voice-top3/v3_h30b_ab.py synth private "$FOLDER" "${{ matrix.shard }}" "$RUNNER_TEMP/out"
+      - name: Encrypt
+        if: always()
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/out" ] || exit 0
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/shard.enc"
+          rm -rf "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: h30b-b-shard-${{ matrix.shard }}-ENC
+          path: ${{ runner.temp }}/shard.enc
+          retention-days: 14
+          if-no-files-found: warn
+
+  assemble:
+    needs: synth
+    if: always() && github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/voice-top3
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-v3/request-b.json"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Runtime (ffmpeg, faster-whisper)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
+          python -m pip install --quiet --retries 4 numpy soundfile faster-whisper
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: h30b-b-shard-*-ENC
+          path: ${{ runner.temp }}/benc
+      - name: Decrypt pack B shards, run A's shards and the approved H03B pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "$A_RUN" -R agmmltd-arch/agmm-render-public -p 'h30b-shard-*-ENC' -D "$RUNNER_TEMP/aenc"
+          for s in a b; do for f in "$RUNNER_TEMP"/${s}enc/*/shard.enc; do d="$RUNNER_TEMP/$s/$(basename "$(dirname "$f")")"; mkdir -p "$d"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$d"; done; done
+          echo "shards: A $(ls "$RUNNER_TEMP/a" | wc -l), B $(ls "$RUNNER_TEMP/b" | wc -l)"
+          gh run download "$REUSE_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-$REUSE_LABEL-ENC" -D "$RUNNER_TEMP/renc"
+          mkdir -p "$RUNNER_TEMP/reuse"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/renc/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/reuse"
+      - name: Assemble packs A and B, check and encode (numbers only)
+        run: python .github/scripts/voice-top3/v3_h30b_ab.py assemble private "$FOLDER" "$RUNNER_TEMP/a" "$RUNNER_TEMP/b" "$RUNNER_TEMP/reuse" "$RUNNER_TEMP/asm" "${{ github.run_id }}"
+      - name: Encrypt the film packs (VOICEFREE_PASS)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          for p in A B; do mkdir -p "$RUNNER_TEMP/up$p"; tar -C "$RUNNER_TEMP/asm/pack$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up$p/synth-pack.enc"; echo "pack $p: $(stat -c %s "$RUNNER_TEMP/up$p/synth-pack.enc") bytes"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3A-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/upA/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3B-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/upB/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: error
+      - name: Encrypt the deliverables to the operator's key
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/asm/deliver" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/asm/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: voice-v3-H30Bv3AB-REKEY
+          path: ${{ runner.temp }}/rep
+          retention-days: 14
+          if-no-files-found: warn
+
+  film:
+    needs: assemble
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        pack: [A, B]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/voice-top3
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/"
+      - name: Runtime (static ffmpeg, as the film voice job)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 numpy scipy pillow
+      - uses: actions/download-artifact@v4
+        with:
+          name: voicefree-chatterbox-H30Bv3${{ matrix.pack }}-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/vpack
+      - name: Voice pack (decrypt)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/voice"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/vpack/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/voice"
+      - name: Build (numbers only)
+        run: |
+          set -euo pipefail
+          cp -r "private/$FOLDER" "$RUNNER_TEMP/film"
+          mkdir -p "$RUNNER_TEMP/out"
+          (cd "$RUNNER_TEMP/film" && python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" > "$RUNNER_TEMP/out/build.log" 2>&1) || { echo "BUILD FAILED"; grep -E "Error|Traceback|line [0-9]+" "$RUNNER_TEMP/out/build.log" | tail -6 | sed -E 's/^([A-Za-z_.]*(Error|Exception)):.*/\1: (message withheld: it can hold script words)/' | cut -c1-240; exit 1; }
+          grep -E "^HOOK (SETTINGS|PAUSE|GAP)|^V4 PACE|^TURN GAP|^RENORM|^CTA LETTERS|^FDUR|^BRAND WARNING|^paint_plop" "$RUNNER_TEMP/out/build.log" | cut -c1-200 || true
+          grep -c paint_plop "$RUNNER_TEMP/film/mix.json" | sed 's/^/paint_plop clips in mix.json: /' || true
+          cp "$RUNNER_TEMP/film/assets/timeline.json" "$RUNNER_TEMP/film/BUILD.json" "$RUNNER_TEMP/film/SOUND-PLAN.json" "$RUNNER_TEMP/out/"
+          python3 - <<'PY'
+          import json, os
+          R = os.environ["RUNNER_TEMP"]; T = json.load(open(R + "/out/timeline.json"))
+          W = lambda k: [w for w in T["words"] if w["p"] == k]
+          p5 = W("P5"); cut = (T.get("choreo") or {}).get("p", {}).get("cut")
+          info = {"total": T["total"], "cut": cut, "cut_frame": round(float(cut) * 30) if cut is not None else None, "world_at": T["world_at"],
+                  "agmm_onset": p5[-1]["s"], "agmm_end": p5[-1]["e"], "agmm_minus_cut": round(p5[-1]["s"] - float(cut), 3) if cut is not None else None,
+                  "p1_first_s": W("P1")[0]["s"], "p5_last_e": p5[-1]["e"], "p1_p5_s": round(p5[-1]["e"] - W("P1")[0]["s"], 3),
+                  "hook_gap": round(W("P2")[0]["s"] - W("P1")[-1]["e"], 3), "paragraph_at": {k: v["at"] for k, v in T["paragraphs"].items()},
+                  "takes": {k: v["take"] for k, v in T["paragraphs"].items()}, "n_words": len(T["words"]), "n_p1_p5": sum(len(W(k)) for k in ("P1", "P2", "P3", "P4", "P5"))}
+          print("FILM", json.dumps(info))
+          json.dump(info, open(R + "/out/film-check.json", "w"), indent=1)
+          PY
+      - name: Encrypt (VOICEFREE_PASS and the operator key)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/up"
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/film-timeline.enc"
+          [ -d "$RUNNER_TEMP/out" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: H30Bv3${{ matrix.pack }}-film-timeline-ENC
+          path: ${{ runner.temp }}/up/film-timeline.enc
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: H30Bv3${{ matrix.pack }}-film-timeline-REKEY
+          path: ${{ runner.temp }}/rep
+          retention-days: 14
