@@ -14,7 +14,7 @@ on:
       project_path: { description: folder inside that commit, required: false, default: hailmary/H03/blender-film }
       label: { description: 'short label (bf-1 ..., or bf-s1 for stills)', required: true }
       mode: { description: 'stills | film | check (plan + voice build only: prints the cut, the timeline and checks they agree)', required: false, default: stills }
-      frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 (middle frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS04,mS05,mS06,mS07,mS08,mS09,mS10,mS11,mS12,mS13,mS14,mS15,mS16,mS17,mS18,mS19,mS20,mS21,mS22,mS23' }
+      frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 (middle frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS04,mS05,mS06,mS07,mS08,mS09,mS10,mS11,mS14,mS12,mS13,mS15,mS16,mS16B' }
       res: { description: resolution WxH, required: false, default: '540x960' }
       samples: { description: Cycles samples (adaptive + OIDN), required: false, default: '24' }
       chunks: { description: render jobs, required: false, default: '4' }
