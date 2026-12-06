@@ -56,16 +56,25 @@ jobs:
       assets: ${{ steps.c.outputs.assets }}
       akey: ${{ steps.c.outputs.akey }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: agmmltd-arch/agmm-video-render
-          ref: ${{ inputs.private_commit }}
-          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-          path: private
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout: |
-            ${{ inputs.project_path }}
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.private_commit }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          # actions/checkout logs "HEAD is now at <sha> <commit subject>": a private commit subject can carry script
+          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
       - id: c
         name: The cut to the Alfred ending (follows the voice, from film.py + timing.json)
         env:
@@ -105,16 +114,25 @@ jobs:
       matrix:
         item: ${{ fromJSON(needs.plan.outputs.items) }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: agmmltd-arch/agmm-video-render
-          ref: ${{ inputs.private_commit }}
-          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-          path: private
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout: |
-            ${{ inputs.project_path }}
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.private_commit }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          # actions/checkout logs "HEAD is now at <sha> <commit subject>": a private commit subject can carry script
+          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
       - uses: actions/cache@v4
         with:
           path: ~/blender-dl
@@ -187,16 +205,25 @@ jobs:
       - name: Inputs for the voice build
         run: |
           [ -n "${{ inputs.old_commit }}" ] && [ -n "${{ inputs.voice_run_id }}" ] && [ -n "${{ inputs.voice_label }}" ] || { echo "film/check need old_commit, voice_run_id and voice_label"; exit 1; }
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: agmmltd-arch/agmm-video-render
-          ref: ${{ inputs.old_commit }}
-          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-          path: private
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout: |
-            ${{ inputs.old_path }}
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.old_commit }}
+          SP: ${{ inputs.old_path }}
+        run: |
+          set -euo pipefail
+          # actions/checkout logs "HEAD is now at <sha> <commit subject>": a private commit subject can carry script
+          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
       - name: Runtime (static ffmpeg)
         run: |
           set -euo pipefail
@@ -352,16 +379,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: agmmltd-arch/agmm-video-render
-          ref: ${{ inputs.private_commit }}
-          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-          path: private
-          persist-credentials: false
-          fetch-depth: 1
-          sparse-checkout: |
-            ${{ inputs.project_path }}
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.private_commit }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          # actions/checkout logs "HEAD is now at <sha> <commit subject>": a private commit subject can carry script
+          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
       - name: Frames (this run or a reused one)
         env:
           GH_TOKEN: ${{ github.token }}
