@@ -625,9 +625,31 @@ jobs:
           grep -h -o "TIMING frames=[0-9]* wall_s=[0-9.]*" in/aseg/atiming_* > result/alfred_timing.txt 2>/dev/null || true
           # the finished film carries the voice and the captions: it leaves this job ONLY encrypted
           mv result/FINAL.mp4 enc/FINAL.mp4
-          tar -cf - -C enc . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out result_enc.bin
+          tar -cf "$RUNNER_TEMP/film_plain.tar" -C enc .
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/film_plain.tar" -out result_enc.bin
           mkdir -p encout && mv result_enc.bin encout/film.enc && rm -rf enc ov
-          ls -la result encout
+          # operator copy: the same tar, encrypted to the operator's RSA public key (as agmm-voice-v3-rekey.yml), so the
+          # draft opens on the operator's machine without the repo secret. Still never unencrypted outside this runner.
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p rep
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out rep/key.enc
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -in "$RUNNER_TEMP/film_plain.tar" -out rep/film.tar.enc
+          rm -f "$RUNNER_TEMP/k.bin" "$RUNNER_TEMP/film_plain.tar"
+          ls -la result encout rep
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -639,4 +661,10 @@ jobs:
         with:
           name: blender-film-${{ inputs.label }}-ENC
           path: encout/film.enc
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'film'
+        with:
+          name: blender-film-${{ inputs.label }}-REKEY
+          path: rep
           retention-days: 7
