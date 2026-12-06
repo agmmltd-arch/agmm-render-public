@@ -415,6 +415,9 @@ jobs:
           set -euo pipefail
           mkdir -p result
           python3 "private/$PP/post.py" sheet in/frames result/stills_sheet.jpg 1
+          # the type on its own (title card over the rendered S01 frame, every giant number, a placeholder caption):
+          # no voice and no script text involved
+          python3 "private/$PP/post.py" demo "$FONT" result/type in/frames || echo "type demo failed"
           cp in/frames/*.png result/ 2>/dev/null || true
           cp in/timings/* result/ 2>/dev/null || true
           python3 - <<'PY'
