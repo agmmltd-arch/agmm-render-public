@@ -9,6 +9,10 @@ on:
         description: short label
         default: r2
         required: true
+      engines:
+        description: JSON list of engines
+        default: '["cb-ref","cb-turbo","cb-v3","orpheus"]'
+        required: true
 permissions:
   contents: read
 jobs:
@@ -19,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [cb-ref, cb-turbo, cb-v3, orpheus]
+        engine: ${{ fromJSON(inputs.engines) }}
     env:
       PYTHONUNBUFFERED: '1'
       HF_HUB_DISABLE_TELEMETRY: '1'
@@ -39,6 +43,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 espeak-ng sox
           python -m pip install --upgrade pip numpy soundfile
           case "${{ matrix.engine }}" in
+            cb-v3) sudo apt-get install -y --no-install-recommends git; python -m pip install "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git" --extra-index-url https://download.pytorch.org/whl/cpu ;;
             cb-*) python -m pip install chatterbox-tts --extra-index-url https://download.pytorch.org/whl/cpu ;;
             orpheus) python -m pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu; python -m pip install orpheus-cpp ;;
           esac
