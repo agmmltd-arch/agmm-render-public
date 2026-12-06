@@ -288,6 +288,12 @@ def assemble_mode(priv, folder, grid_dir, v3, hv1, out, label):
         tier = "pause-fail (all other tests pass)"
         print("P5 FALLBACK: %d takes pass (a), (c), 4 onsets and the 0.9-1.8 s span, none has the 0.15 s pause; ranking those" % len(p5), flush=True)
     table["P5_tier"] = tier
+    fp = os.environ.get("FORCE_P5", "").strip()      # the owner's pick by ear, "spell:seed" (6 Dec: fix B = s1:3)
+    if fp:
+        sp_, sd_ = fp.split(":"); forced = [r for r in cand["P5"] if r["spell"] == sp_ and r["seed"] == int(sd_)]
+        assert forced, "FORCE_P5 %s not in the grid" % fp
+        p5 = forced + [r for r in p5 if r is not forced[0]]; table["P5_forced"] = fp
+        print("P5 FORCED (owner pick): %s, strict a=%s c=%s onsets=%s" % (fp, forced[0]["a_pass"], forced[0]["c_pass"], forced[0]["env"]["onsets"]), flush=True)
     if not p5: stop.append("P5: no grid take passes the strict test")
     # ---- P7: seed 7 first, else the grid ----
     p7k = keep_rows["P7"]
@@ -344,7 +350,7 @@ def assemble_mode(priv, folder, grid_dir, v3, hv1, out, label):
         if k != order[-1]: parts.append(np.zeros(int(gap * sr), dtype=np.float32)); at += gap
     full = np.concatenate(parts); tl["total"] = round(len(full) / sr, 3)
     sf.write(pdir / "H03B-full-v3b.wav", full, sr, subtype="FLOAT")
-    files.insert(0, mp3(full, sr, deliver / "H03B-full-v3b.mp3"))
+    files.insert(0, mp3(full, sr, deliver / (os.environ.get("FULL_NAME", "H03B-full-v3b") + ".mp3")))
     json.dump(tl, open(deliver / "timeline-v3b.json", "w"), indent=1, ensure_ascii=False)
     hp = os.path.join(hv1, "hook_pace.json") if hv1 else ""
     if hp and os.path.exists(hp):

@@ -1,5 +1,5 @@
 name: agmm voice v3 namefix assemble
-run-name: agmm voice v3 namefix assemble H03B (grid of run 47642990881, pause measured over the whole silence)
+run-name: agmm voice v3 namefix assemble H03B (grid of run 47642990881; P5 = owner pick fix B, tempo 1.0)
 # H03B with the approved reel voice (Chatterbox Multilingual V3, pinned ab55923c, CC0 peter_yearsley reference, approved recipe). Owner, 6 Dec 2026:
 # P1 = seed 11; fix the name in P5; then the voice goes into the film. Only the engine-text spelling of the name and the seed vary (grid.json in the
 # PRIVATE repo). Every take is checked by small.en AND medium.en, an energy-envelope test of the name (P5) and a clip test (v3_grid.py).
@@ -16,10 +16,12 @@ permissions:
   contents: read
   actions: read
 env:
-  PRIVATE_COMMIT: 9ff29c13d295250366e648974445a694fd248102      # agmm-video-render adam/h03b-voice: script, request, grid, reference, film-voice
+  PRIVATE_COMMIT: 91d35cd5787768406a505f801368322a6841b904      # agmm-video-render adam/h03b-voice: script, request, grid, reference, film-voice
   FOLDER: hailmary/H03B/film-voice
   V3_RUN: '47639914988'          # the approved full V3 voiceover (P1 seed 11, P2-P4/P6/P7 seed 7 are taken from it unchanged)
   GRID_RUN: '47642990881'
+  FORCE_P5: 's1:3'               # rerun 3 (owner, by ear): P5 = fix B (s1 seed 3); film folder with pace.json tempo_off
+  FULL_NAME: H03B-full-v3c
   ALLOW_PAUSE_FAIL: '1'          # rerun 2: no take has a >= 0.15 s silence after "into" (max 0.11 s with every other test passed); the film pads that gap to 0.25 s, so rank them, flagged
   HV1_RUN: '47533112869'         # pack H03Bv1: its hook_pace.json travels with P1, as in the current film
 concurrency:
