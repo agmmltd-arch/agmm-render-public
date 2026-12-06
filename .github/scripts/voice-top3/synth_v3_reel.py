@@ -84,6 +84,24 @@ def make(key, seed):
     json.dump({"rows": rows}, open(out / "report.json", "w"), indent=1, ensure_ascii=False)
     return name
 
+import os
+RETAKE = os.environ.get("RETAKE", "").strip()          # "P5:11,23" = seed-only retakes of one paragraph: same text and settings, no join
+if RETAKE:
+    rk, rs = RETAKE.split(":"); sr = int(m.sr); files = []
+    for sd in (int(x) for x in rs.split(",")):
+        name = make(rk, sd); a, s0 = trim(takes[name], sr)
+        sf.write(out / ("%s_seed%d.wav" % (rk, sd)), a, sr, subtype="FLOAT")
+        row = rows[-1]; row["trim_head_s"] = round(s0 / sr, 3)
+        row["whisper_words_trimmed"] = [{"w": w["w"], "s": round(w["s"] - s0 / sr, 3), "e": round(w["e"] - s0 / sr, 3)} for w in row["whisper_words"]]
+        pk = float(np.abs(a).max()); g = min(1.0, 0.95 / pk) if pk > 0 else 1.0
+        sf.write("tmp_rt.wav", a * g, sr, subtype="FLOAT")
+        nm = "H03B-%s-seed%d.mp3" % (rk, sd)
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "tmp_rt.wav", "-c:a", "libmp3lame", "-b:a", "192k", str(out / nm)], check=True)
+        files.append({"file": nm, "dur_s": round(len(a) / sr, 3), "peak_in": round(pk, 4), "gain": round(g, 4)})
+    summary = {"retake": RETAKE, "files": files, "takes": [{k: r[k] for k in ("key", "seed", "dur_s", "peak", "script_words", "heard_words", "word_errors", "whisper_pass", "synth_s")} for r in rows]}
+    json.dump(dict(summary, rows=rows), open(out / "report.json", "w"), indent=1, ensure_ascii=False)
+    print("SUMMARY " + json.dumps(summary), flush=True)
+    sys.exit(0)
 for p in req["paragraphs"]:
     make(p["key"], int(req["seed"]))
 for s in req.get("hook_alt_seeds") or []:
