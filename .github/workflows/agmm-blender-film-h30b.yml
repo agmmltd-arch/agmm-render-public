@@ -1,0 +1,603 @@
+name: AGMM blender film H30B
+run-name: AGMM blender film H30B ${{ inputs.mode }} ${{ inputs.label }}
+# H30B "Painting the Eiffel Tower" (6 Dec 2026), copied from agmm-blender-film.yml (H03B, the golden-set recipe; that
+# file is not edited). Blender 5.2.5 LTS (sha256-checked, cached), Cycles CPU + OIDN with motion blur, on free ubuntu
+# runners. No simulation job: the scene is built procedurally per render job (btower, bpaint, bprops; any of them may be
+# missing, render.py then uses a plain stand-in) from CC0 Poly Haven assets fetched at run time (film.ASSETS), frames
+# split over a chunk matrix.
+# mode=stills: chosen frames only, contact sheet. mode=film: every Blender frame (0 .. the cut, film.py / timing.json),
+# the voice build and the Alfred ending (from the VOICE/ALFRED folder on the private voice branch), CC0 sound effects,
+# title card, captions, giant numbers, mix and master to -14 LUFS. mode=check: plan + voice build only.
+# PUBLIC REPO: script text and voice audio never appear in a log or an unencrypted artifact. The finished film, its
+# preview and its captioned contact sheet go out ONLY inside the encrypted artifact blender-film-<label>-ENC
+# (openssl aes-256-cbc -pbkdf2, VOICEFREE_PASS). Scripts come from the PRIVATE repo via the read-only deploy key.
+# Nothing renders on the Mac; no media is committed.
+on:
+  workflow_dispatch:
+    inputs:
+      private_commit: { description: 40-hex commit of agmm-video-render holding the scripts, required: true }
+      project_path: { description: folder inside that commit, required: false, default: hailmary/H30B/blender-film }
+      label: { description: 'short label (bf-1 ..., or bf-s1 for stills)', required: true }
+      mode: { description: 'stills | film | check (plan + voice build only: prints the cut, the timeline and checks they agree)', required: false, default: stills }
+      frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 / aS01 / zS01 (middle / first / last frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS03P,mS04,mS05,mS06,mS07,mS08,mS08B,mS09,mS10,mS11,mS12,zS12B' }
+      res: { description: resolution WxH, required: false, default: '540x960' }
+      samples: { description: Cycles samples (adaptive + OIDN), required: false, default: '24' }
+      chunks: { description: render jobs, required: false, default: '4' }
+      mblur: { description: 1 = motion blur, required: false, default: '1' }
+      tlimit: { description: Cycles time limit per frame in seconds (sampling), required: false, default: '200' }
+      old_commit: { description: 'film/check: 40-hex commit of agmm-video-render (branch adam/h30b-voice) with the voice build + Alfred ending folder', required: false, default: '' }
+      old_path: { description: voice build + Alfred ending folder, required: false, default: hailmary/H30B/film-voice }
+      voice_run_id: { description: 'film/check: voicefree-chatterbox run id of the H30B voice pack', required: false, default: '' }
+      voice_label: { description: 'film/check: label of that run', required: false, default: '' }
+      alfred_segs: { description: parallel segments for the Alfred ending, required: false, default: '4' }
+      reuse_frames_run: { description: 'run id of an earlier film run whose Blender frames to reuse (mix/post only)', required: false, default: '' }
+      reuse_alfred_run: { description: 'run id of an earlier film run whose Alfred segments to reuse', required: false, default: '' }
+      base_frames_run: { description: 'run id whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-blender-film-h30b-${{ inputs.label }}
+  cancel-in-progress: false
+env:
+  BLV: 5.2.5
+  BLSHA: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
+jobs:
+  plan:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      items: ${{ steps.p.outputs.items }}
+      asegs: ${{ steps.p.outputs.asegs }}
+      render: ${{ steps.p.outputs.render }}
+      cut: ${{ steps.c.outputs.cut }}
+      cutf: ${{ steps.c.outputs.cutf }}
+      assets: ${{ steps.c.outputs.assets }}
+      akey: ${{ steps.c.outputs.akey }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - id: c
+        name: The cut to the Alfred ending (follows the voice, from film.py + timing.json)
+        env:
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          python3 -c "import sys; sys.path.insert(0, 'private/$PP'); import film as F; print('cut=%.6f' % F.CUT_T); print('cutf=%d' % F.CUT_FRAME)" | tee -a "$GITHUB_OUTPUT"
+          A=$(python3 "private/$PP/film.py" assets)
+          echo "assets=$A" | tee -a "$GITHUB_OUTPUT"
+          echo "akey=$(echo "$A" | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
+          python3 "private/$PP/film.py"     # the shot table (numbers and shot descriptions only, no script text)
+      - id: p
+        env:
+          CHUNKS: ${{ inputs.chunks }}
+          AS: ${{ inputs.alfred_segs }}
+          MODE: ${{ inputs.mode }}
+          REUSE: ${{ inputs.reuse_frames_run }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = max(1, min(128, int(os.environ["CHUNKS"])))
+          a = max(1, min(12, int(os.environ["AS"])))
+          print("items=" + json.dumps([{"chunk": c, "n": n} for c in range(n)], separators=(",", ":")))
+          print("asegs=" + json.dumps([{"seg": i, "n": a} for i in range(a)], separators=(",", ":")))
+          print("render=" + ("no" if (os.environ["REUSE"].strip() or os.environ["MODE"] == "check") else "yes"))
+          PY
+          cat "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    if: needs.plan.outputs.render == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender-dl
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/film-assets
+          key: h30b-blender-film-assets-${{ needs.plan.outputs.akey }}
+      - name: Blender (download once, sha256 check, unpack)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+          echo "$BLSHA  $T" | sha256sum -c -
+          tar -xJf "$T" -C "$RUNNER_TEMP"
+          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null
+          nproc; free -g
+      - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
+        env:
+          PP: ${{ inputs.project_path }}
+          AS: ${{ needs.plan.outputs.assets }}
+        run: |
+          set -euo pipefail
+          D="private/$PP"
+          mkdir -p ~/film-assets/3d
+          if [ ! -f ~/film-assets/3d/READY ]; then
+            (cd "$D" && python3 fetch_polyhaven.py $AS) || echo "asset fetch incomplete (builders fall back)"
+            [ -d "$D/assets/3d" ] && cp -r "$D/assets/3d/." ~/film-assets/3d/
+            touch ~/film-assets/3d/READY
+          fi
+          echo "FILM_ASSETS=$HOME/film-assets" >> "$GITHUB_ENV"
+          du -sh ~/film-assets/3d/* || true
+      - name: Render chunk ${{ matrix.item.chunk }}
+        env:
+          CI_: ${{ matrix.item.chunk }}
+          CN: ${{ matrix.item.n }}
+          FR: ${{ inputs.frames }}
+          RES: ${{ inputs.res }}
+          SAMP: ${{ inputs.samples }}
+          PP: ${{ inputs.project_path }}
+          MB: ${{ inputs.mblur }}
+          TL: ${{ inputs.tlimit }}
+          MODE: ${{ inputs.mode }}
+          CUTF: ${{ needs.plan.outputs.cutf }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/frames
+          if [ "$MODE" = film ] && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-$((CUTF - 1))"; fi
+          "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- \
+            --frames "$FR" --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir out/frames \
+            --json "out/render-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
+            | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-$CI_.log | tail -150
+          ls out/frames | head -40
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: frames-${{ inputs.label }}-${{ matrix.item.chunk }}
+          path: out
+          retention-days: 4
+
+  voice:
+    needs: plan
+    if: inputs.mode == 'film' || inputs.mode == 'check'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    outputs:
+      total: ${{ steps.b.outputs.total }}
+    steps:
+      - name: Inputs for the voice build
+        run: |
+          [ -n "${{ inputs.old_commit }}" ] && [ -n "${{ inputs.voice_run_id }}" ] && [ -n "${{ inputs.voice_label }}" ] || { echo "film/check need old_commit, voice_run_id and voice_label"; exit 1; }
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.old_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.old_path }}
+      - name: Runtime (static ffmpeg)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 numpy scipy pillow
+      - name: Voice pack (decrypt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.voice_run_id }}" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-${{ inputs.voice_label }}-ENC" -D "$RUNNER_TEMP/vpack"
+          mkdir -p "$RUNNER_TEMP/voice"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/vpack/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/voice"
+      - id: b
+        name: Build the old film on the voice (timeline, captions, mix plan, film.html)
+        run: |
+          set -euo pipefail
+          cp -r "private/${{ inputs.old_path }}" film
+          cd film
+          # the build log holds script text: keep it off the public log (only its exit status and line count)
+          if ! python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" > "$RUNNER_TEMP/build_film.log" 2>&1; then
+            echo "build_film.py failed ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed: script text)"; exit 1
+          fi
+          echo "build_film.py ok ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed)"
+          echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
+          python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'))"
+          # bf-2: the Blender half's cut (timing.json in the private commit) must be the Alfred build's own cut, to the frame
+          python3 - <<PY
+          import json
+          t = json.load(open('assets/timeline.json'))
+          ac = (t.get('choreo') or {}).get('p', {}).get('cut')
+          bc, bf = float('${{ needs.plan.outputs.cut }}'), int('${{ needs.plan.outputs.cutf }}')
+          print('CUT blender %.3f (frame %d), alfred build %s, total %s' % (bc, bf, ac, t['total']))
+          if ac is not None and round(float(ac) * 30) != bf:
+              raise SystemExit('CUT MISMATCH: timing.json cut frame %d != this voice build %d; re-run film.py retime' % (bf, round(float(ac) * 30)))
+          PY
+      - name: Encrypt the voice build for the next jobs (voice audio, timeline and captions never leave unencrypted)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fenc"
+          tar -cf - film | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/fenc/film.enc"
+          rm -rf film
+          ls -la "$RUNNER_TEMP/fenc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: film-${{ inputs.label }}-ENC
+          path: ${{ runner.temp }}/fenc/film.enc
+          retention-days: 3
+
+  alfred:
+    needs: [plan, voice]
+    if: inputs.mode == 'film' && inputs.reuse_alfred_run == ''
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.asegs) }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: film-${{ inputs.label }}-ENC
+          path: fenc
+      - name: Decrypt the voice build
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in fenc/film.enc | tar -x
+          rm -rf fenc
+          test -f film/assets/timeline.json
+      - name: Runtime (ffmpeg, Node 22, openfilm 0.2.5 patched as in par5)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/node-v22.12.0-linux-x64/bin:$PATH"
+          npm install --prefix "$RUNNER_TEMP/of" openfilm@0.2.5 --no-audit --no-fund --loglevel=error
+          python3 - <<'PY'
+          import os
+          R = os.environ["RUNNER_TEMP"] + "/of/node_modules/openfilm/src/"
+          def sub(f, a, b):
+              t = open(R + f).read(); assert a in t, (f, a); open(R + f, "w").write(t.replace(a, b))
+          sub("host.mjs", "timeoutMs = 60_000 } = {}) {", "timeoutMs = Number(process.env.OF_FRAME_MS || 60000) } = {}) {")
+          sub("host.mjs", "const CAPTURE_MS = 30_000;", "const CAPTURE_MS = Number(process.env.OF_CAPTURE_MS || 30000);")
+          sub("host.mjs", "waitMs = 10_000, readyMs = READY_MS", "waitMs = Number(process.env.OF_WAIT_MS || 10000), readyMs = READY_MS")
+          sub("host.mjs", "const READY_MS = 60_000;", "const READY_MS = Number(process.env.OF_READY_MS || 60000);")
+          sub("timeline.mjs", "performance.now() - t0 > 10000) throw new Error(`${c.row.src}: window.film", "performance.now() - t0 > 120000) throw new Error(`${c.row.src}: window.film")
+          sub("host.mjs", "...extra];", "...extra, ...(process.env.OF_EXTRA_ARGS ? process.env.OF_EXTRA_ARGS.split(' ') : [])];")
+          print("patched openfilm")
+          PY
+          node "$RUNNER_TEMP/of/node_modules/playwright-core/cli.js" install chromium-headless-shell 2>&1 | tail -2
+      - name: Render the Alfred ending, segment ${{ matrix.item.seg }}
+        env:
+          CUT: ${{ needs.plan.outputs.cut }}
+        run: |
+          set -euo pipefail
+          cd film
+          read A B < <(python3 -c "
+          import json; T=json.load(open('assets/timeline.json'))['total']; c=float('$CUT'); fr=30
+          f0=int(round(c*fr)); f1=int(round(T*fr)); n=${{ matrix.item.n }}; i=${{ matrix.item.seg }}
+          cuts=[f0+round((f1-f0)*k/n) for k in range(n+1)]
+          print('%.4f %.4f'%(cuts[i]/fr, cuts[i+1]/fr))")
+          echo "segment $A - $B"   # times only
+          cat > "$RUNNER_TEMP/run5.mjs" <<JS
+          import { render } from '$RUNNER_TEMP/of/node_modules/openfilm/src/render.mjs';
+          const [dir, a, b, out] = process.argv.slice(2);
+          const t0 = Date.now(); let n = 0;
+          const opts = { scale: 1, fps: 30, out, silent: true, workers: 1, onProgress: () => n++,
+            format: { video: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '14', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv'], pix: 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p' } };
+          const r = await render([dir, a + '-' + b], opts);
+          console.log(r.lines.join('\\n'));
+          console.log('TIMING frames=' + n + ' wall_s=' + ((Date.now() - t0) / 1000).toFixed(1));
+          JS
+          export OF_FRAME_MS=900000 OF_CAPTURE_MS=300000 OF_WAIT_MS=90000 OF_READY_MS=180000 OF_EXTRA_ARGS="--disable-gpu-watchdog"
+          ok=0
+          for try in 1 2 3 4; do
+            if node "$RUNNER_TEMP/run5.mjs" . "$A" "$B" "../aseg_${{ matrix.item.seg }}.mp4" > render.log 2>&1; then
+              if grep -qE "WebGLProgram: Shader Error|CONTEXT_LOST|[Cc]ontext [Ll]ost|GL broken" render.log; then echo "GL failure, retry"; continue; fi
+              ok=1; break
+            fi
+            echo "attempt $try failed ($(grep -c -E "[Ee]rror|failed|timeout" render.log || true) error lines, not printed: they can carry caption text)"; sleep 8
+          done
+          grep -o "TIMING frames=[0-9]* wall_s=[0-9.]*" render.log || true; cp render.log "../atiming_${{ matrix.item.seg }}.txt"
+          [ "$ok" = 1 ]
+      - name: Encrypt the Alfred segment (captioned picture and its log are script text until the finished film)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aenc"
+          tar -cf - aseg_*.mp4 atiming_*.txt | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/aenc/aseg_${{ matrix.item.seg }}.enc"
+          rm -f aseg_*.mp4 atiming_*.txt
+          ls -la "$RUNNER_TEMP/aenc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aseg-${{ inputs.label }}-${{ matrix.item.seg }}-ENC
+          path: ${{ runner.temp }}/aenc/aseg_${{ matrix.item.seg }}.enc
+          retention-days: 4
+
+  assemble:
+    needs: [plan, render, voice, alfred]
+    env:
+      CUT: ${{ needs.plan.outputs.cut }}
+      CUTF: ${{ needs.plan.outputs.cutf }}
+    if: always() && needs.plan.result == 'success' && inputs.mode != 'check' && (needs.render.result == 'success' || needs.render.result == 'skipped' || inputs.mode == 'stills')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - name: Frames (this run or a reused one)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE: ${{ inputs.reuse_frames_run }}
+          RA: ${{ inputs.reuse_alfred_run }}
+          BASE: ${{ inputs.base_frames_run }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          mkdir -p in in/frames in/timings
+          if [ -n "$BASE" ]; then
+            # patch run: every frame from the base run first, then this run's re-rendered frames on top
+            gh run download "$BASE" -R "${{ github.repository }}" -p "frames-*" -D inbase
+            find inbase -name "f*.png" -exec mv {} in/frames/ \;
+            for j in $(find inbase -name "render-*.json"); do cp "$j" "in/timings/base-$(basename "$j")"; done
+            echo "base frames: $(ls in/frames | wc -l)"
+          fi
+          if [ -n "$REUSE" ]; then
+            gh run download "$REUSE" -R "${{ github.repository }}" -p "frames-*" -D inraw
+          else
+            gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "frames-${{ inputs.label }}-*" -D inraw || true
+          fi
+          find inraw -name "f*.png" -exec mv -f {} in/frames/ \; 2>/dev/null || true
+          find inraw -name "render-*.json" -exec cp {} in/timings/ \; 2>/dev/null || true
+          find inraw -name "render-*.log" -exec cp {} in/timings/ \; 2>/dev/null || true
+          ls in/frames | wc -l
+          if [ "${{ inputs.mode }}" = film ]; then
+            if [ -n "$RA" ]; then gh run download "$RA" -R "${{ github.repository }}" -p "aseg-*" -D araw; else gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "aseg-${{ inputs.label }}-*" -D araw; fi
+            mkdir -p in/aseg
+            for e in $(find araw -name "aseg_*.enc"); do openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$e" | tar -x -C in/aseg; done
+            find araw -name "aseg_*.mp4" -exec mv {} in/aseg/ \; ; find araw -name "atiming_*" -exec mv {} in/aseg/ \; ; rm -rf araw; ls -la in/aseg
+            gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "film-${{ inputs.label }}-ENC" -D fenc
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in fenc/film.enc | tar -x; rm -rf fenc
+            test -f film/assets/timeline.json
+          fi
+      - name: Runtime (static ffmpeg, Pillow, numpy, Inter font)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet pillow numpy scipy
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/inter.zip" https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip
+          mkdir -p "$RUNNER_TEMP/inter" && (cd "$RUNNER_TEMP/inter" && unzip -q ../inter.zip)
+          F=$(find "$RUNNER_TEMP/inter" -name "Inter-ExtraBold.ttf" | head -1); [ -z "$F" ] && F=$(find "$RUNNER_TEMP/inter" -iname "*ExtraBold*.ttf" | head -1)
+          echo "FONT=$F" >> "$GITHUB_ENV"; echo "font: $F"
+      - name: Stills sheet
+        if: inputs.mode == 'stills'
+        env:
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p result
+          python3 "private/$PP/post.py" sheet in/frames result/stills_sheet.jpg 1
+          cp in/frames/*.png result/ 2>/dev/null || true
+          cp in/timings/* result/ 2>/dev/null || true
+          python3 - <<'PY'
+          import glob, json
+          per = []
+          for p in glob.glob("in/timings/render-*.json"):
+              d = json.load(open(p)); per += d["frames"]; print(p, "build_s", d["build_s"], "mean", d["s_per_frame_mean"])
+          per.sort(key=lambda x: x["f"])
+          for x in per: print(x["f"], x["shot"], x["s"], x["update_s"], {k: v for k, v in x.items() if k not in ("f", "t", "shot", "s", "update_s")})
+          for p in glob.glob("in/timings/render-*.json"):
+              d = json.load(open(p)); print("modules", d.get("modules"), "failures", d.get("module_failures"), "standin", d.get("standin_tower"))
+          json.dump(per, open("result/frames_timing.json", "w"), indent=1)
+          PY
+      - name: Film - sound stem, mix, overlays, join with the Alfred ending, master, sheets
+        if: inputs.mode == 'film'
+        env:
+          PP: ${{ inputs.project_path }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          P="private/$PP"
+          mkdir -p result
+          N=$(ls in/frames/f*.png | wc -l); echo "blender frames: $N"
+          # a draft renders below 1080: bring the Blender frames to 1080x1920 so overlays, the Alfred segments and the master match
+          W0=$(python3 -c "from PIL import Image;import glob;print(Image.open(sorted(glob.glob('in/frames/f*.png'))[0]).size[0])")
+          if [ "$W0" != 1080 ]; then
+            mkdir -p f1080
+            ffmpeg -nostdin -y -loglevel error -start_number 0 -i in/frames/f%04d.png -vf "scale=1080:1920:flags=lanczos" -start_number 0 f1080/f%04d.png
+            rm -f in/frames/f*.png; mv f1080/f*.png in/frames/; echo "scaled $W0 -> 1080"
+          fi
+          # every-frame review: contact sheets of the Blender half (8 x 6, 240x426 thumbs, frame + shot burned in) and the
+          # automatic anomaly list from the render jsons
+          python3 - <<'PY'
+          import glob, json, os
+          from PIL import Image, ImageDraw, ImageFont
+          per = {}
+          for p in glob.glob("in/timings/*render-*.json"):
+              for x in json.load(open(p))["frames"]:
+                  per[x["f"]] = x
+          fr = sorted(int(os.path.basename(p)[1:5]) for p in glob.glob("in/frames/f*.png"))
+          # report-only motion checks on 135x240 grey thumbs: d[f] = mean |frame f - frame f-1| (0..255)
+          #   static: a run of > 15 frames (0.5 s) inside one shot with d below STATIC_D (a dead shot)
+          #   pop:    a one-frame spike: d[f] > 3x the median of its neighbours and > POP_D, not on a cut (the frame
+          #           after a cut counts: a shot whose first frame shows the wrong state pops there)
+          import numpy as np
+          STATIC_D, POP_D = 0.6, 6.0
+          g = {f: np.asarray(Image.open("in/frames/f%04d.png" % f).convert("L").resize((135, 240), Image.BILINEAR), np.float32) for f in fr}
+          dd = {f: float(np.abs(g[f] - g[p]).mean()) for p, f in zip(fr, fr[1:]) if f == p + 1}
+          shot = lambda f: per.get(f, {}).get("shot")
+          motion = {}
+          run = []
+          for f in fr + [None]:
+              ok = f is not None and f in dd and dd[f] < STATIC_D and shot(f) == shot(f - 1)
+              if ok:
+                  run.append(f)
+                  continue
+              if len(run) > 15:
+                  for x in run:
+                      motion.setdefault(x, {})["static"] = round(dd[x], 3)
+              run = []
+          for f in fr:
+              if f not in dd or shot(f) != shot(f - 1):
+                  continue
+              nb = [dd[x] for x in range(f - 3, f + 4) if x in dd and x != f and x != f + 1]
+              m = float(np.median(nb)) if nb else 0.0
+              if dd[f] > POP_D and dd[f] > 3 * max(m, 0.5):
+                  motion.setdefault(f, {})["pop"] = round(dd[f], 2)
+          # the first frame of a shot vs its second: a big change there means the first frame shows another state
+          for f in fr:
+              if shot(f) != shot(f - 1) and f + 1 in dd and shot(f + 1) == shot(f):
+                  nb = [dd[x] for x in range(f + 2, f + 6) if x in dd]
+                  m = float(np.median(nb)) if nb else 0.0
+                  if dd[f + 1] > POP_D and dd[f + 1] > 3 * max(m, 0.5):
+                      motion.setdefault(f, {})["pop_first_frame"] = round(dd[f + 1], 2)
+          for f, v in motion.items():
+              per.setdefault(f, {}).update(v)
+          FLAGS = ("cam_inside", "check_error", "static", "pop", "pop_first_frame")
+          os.makedirs("result/sheets", exist_ok=True)
+          tw, th, C, R = 240, 426, 8, 6
+          try: font = ImageFont.truetype(os.environ.get("FONT", ""), 22)
+          except Exception: font = ImageFont.load_default()
+          for si in range(0, len(fr), C * R):
+              chunk = fr[si:si + C * R]
+              sh = Image.new("RGB", (C * tw, R * th), (20, 20, 20))
+              d = ImageDraw.Draw(sh)
+              for k, f in enumerate(chunk):
+                  im = Image.open("in/frames/f%04d.png" % f).convert("RGB").resize((tw, th), Image.LANCZOS)
+                  x, y = (k % C) * tw, (k // C) * th
+                  sh.paste(im, (x, y))
+                  lab = "%d %s" % (f, per.get(f, {}).get("shot", "?"))
+                  flag = any(key in per.get(f, {}) for key in FLAGS)
+                  d.rectangle([x, y, x + tw - 1, y + 28], fill=(160, 0, 0) if flag else (0, 0, 0))
+                  d.text((x + 6, y + 3), lab + ("  !" if flag else ""), fill=(255, 255, 255), font=font)
+                  d.rectangle([x, y, x + tw - 1, y + th - 1], outline=(60, 60, 60))
+              sh.save("result/sheets/sheet_%02d_f%04d-%04d.jpg" % (si // (C * R) + 1, chunk[0], chunk[-1]), quality=88)
+          rows = []
+          for f in fr:
+              x = per.get(f, {})
+              a = {k: x[k] for k in FLAGS if k in x}
+              rows.append({"f": f, "shot": x.get("shot"), "s": x.get("s"), "d": round(dd.get(f, -1.0), 3), "view_hit": x.get("view_hit"), "drop_px": x.get("drop_px"), **a})
+          json.dump(rows, open("result/frames_check.json", "w"), indent=1)
+          flagged = [r for r in rows if any(k in r for k in FLAGS)]
+          st = {}
+          for r in rows:
+              if "static" in r: st[r["shot"]] = st.get(r["shot"], 0) + 1
+          print("MOTION static frames per shot", st, "pops", [r["f"] for r in rows if "pop" in r], "first-frame pops",
+                [r["f"] for r in rows if "pop_first_frame" in r])
+          print("sheets", len(glob.glob("result/sheets/*.jpg")), "frames", len(fr), "flagged", len(flagged))
+          for r in flagged[:80]: print(json.dumps(r)[:300])
+          PY
+          # 1. title card, captions, giant numbers on the Blender frames (1080x1920)
+          python3 "$P/post.py" overlay in/frames in/timings film/assets/timeline.json "$FONT" ov
+          ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
+          # 2. the Alfred ending: join its segments, normalise to the same encode
+          for f in $(ls in/aseg/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > alist.txt
+          ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i alist.txt -an -vf "scale=1080:1920:flags=lanczos,fps=30" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred.mp4
+          # the old ending's last 'loop' seconds replay the OLD opening (a penny macro) for a seamless reel loop; swap
+          # them for this film's own first frames (the overlaid ones: the S01 title card) so the loop lands on the hook
+          read KEEP LOOPF < <(python3 -c "import json;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-float('$CUT')-L, round(L*30)))")
+          echo "alfred keep $KEEP s, loop tail $LOOPF frames"
+          ffmpeg -nostdin -y -loglevel error -i alfred.mp4 -t "$KEEP" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred_cut.mp4
+          ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$LOOPF" -vf "scale=1080:1920:flags=lanczos" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv loop.mp4
+          printf "file '%s'\nfile '%s'\nfile '%s'\n" "$PWD/blender.mp4" "$PWD/alfred_cut.mp4" "$PWD/loop.mp4" > list.txt
+          ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i list.txt -c copy picture.mp4
+          ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 picture.mp4 | tee result/picture_frames.txt
+          # 3. sound: CC0 effects stem for the Blender half, merged into the voice build's mix (voice, beds, Alfred cues)
+          python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$PWD/sfx_stem.wav"
+          python3 "$P/sound.py" merge film "$PWD/sfx_stem.wav" film/mix_blender.json
+          (cd film && python3 mix.py mix_blender.json ../mix.wav > "$RUNNER_TEMP/mix.log" 2>&1) || { echo "mix.py failed (log not printed: voice clip text)"; exit 1; }
+          LUFS() { ffmpeg -nostdin -i "$1" -af ebur128=peak=true -f null - 2>&1 | grep -E '^\s+I:' | tail -1 | awk '{print $2}'; }
+          I1=$(LUFS mix.wav); G1=$(python3 -c "print(-14-($I1))")
+          ffmpeg -nostdin -y -loglevel error -i mix.wav -af "volume=${G1}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled" -c:a pcm_f32le m1.wav
+          I2=$(LUFS m1.wav); G2=$(python3 -c "print(-14-($I2))"); echo "master: mix $I1 LUFS, gain $G1, after limit $I2, trim $G2" | tee result/master.txt
+          # the mix (timeline total) can end a few ms before the picture (frames/30): pad the audio with silence and keep
+          # every picture frame (plain -shortest cut 2-6 frames off the end, a different number each run)
+          ffmpeg -nostdin -y -loglevel error -i picture.mp4 -i m1.wav -map 0:v -map 1:a -c:v copy -af "volume=${G2}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled,aresample=48000,apad" -c:a aac -b:a 256k -frames:v "$(cat result/picture_frames.txt)" -shortest -movflags +faststart result/FINAL.mp4
+          ffmpeg -nostdin -i result/FINAL.mp4 -af ebur128=peak=true -f null - 2>&1 | grep -E "I:|Peak:|LRA:" | tail -4 | tee -a result/master.txt
+          ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,r_frame_rate,nb_frames -of json result/FINAL.mp4 > result/final_probe.json
+          cat result/final_probe.json
+          # 4. review: whole-film contact sheet (every 6th frame), stills of every shot, the sound reports
+          mkdir -p allf; ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf "select=not(mod(n\,6))" -fps_mode passthrough -start_number 0 allf/x%05d.png
+          python3 - <<'PY'
+          import os, glob
+          for i, p in enumerate(sorted(glob.glob("allf/x*.png"))):
+              os.rename(p, "allf/f%04d.png" % (i * 6))
+          PY
+          mkdir -p enc
+          python3 "$P/post.py" sheet allf enc/contact_sheet.jpg 1
+          cp sfx_stem.wav.json result/sfx_stem_report.json
+          # timeline.json / mix.json / the merge report / the Alfred logs carry script words: they stay out of this public
+          # artifact; the numeric shot timing goes in instead
+          python3 -c "import json;t=json.load(open('film/assets/timeline.json'));json.dump({'total':t['total'],'cut':float('$CUT'),'cutf':int('$CUTF'),'loop':t.get('loop')},open('result/timing_numeric.json','w'))"
+          ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf scale=540:960 -c:v libx264 -crf 24 -preset slow -c:a aac -b:a 128k enc/PREVIEW_540.mp4 || true
+          python3 - <<'PY'
+          import glob, json
+          per = []
+          meta = []
+          for p in glob.glob("in/timings/render-*.json"):
+              d = json.load(open(p)); per += d["frames"]; meta.append({k: v for k, v in d.items() if k != "frames"})
+          per.sort(key=lambda x: x["f"])
+          ss = sorted(x["s"] for x in per) or [0]
+          by = {}
+          for x in per: by.setdefault(x["shot"], []).append(x["s"])
+          out = {"frames": len(per), "s_per_frame_median": ss[len(ss) // 2], "s_per_frame_max": ss[-1], "render_cpu_s": round(sum(ss), 1),
+                 "per_shot_mean_s": {k: round(sum(v) / len(v), 1) for k, v in sorted(by.items())}, "jobs": meta}
+          json.dump({"summary": out, "frames": per}, open("result/timings.json", "w"), indent=1)
+          print(json.dumps(out, indent=1)[:3000])
+          PY
+          grep -h -o "TIMING frames=[0-9]* wall_s=[0-9.]*" in/aseg/atiming_* > result/alfred_timing.txt 2>/dev/null || true
+          # the finished film carries the voice and the captions: it leaves this job ONLY encrypted
+          mv result/FINAL.mp4 enc/FINAL.mp4
+          tar -cf - -C enc . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out result_enc.bin
+          mkdir -p encout && mv result_enc.bin encout/film.enc && rm -rf enc ov
+          ls -la result encout
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: blender-film-${{ inputs.label }}
+          path: result
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: inputs.mode == 'film'
+        with:
+          name: blender-film-${{ inputs.label }}-ENC
+          path: encout/film.enc
+          retention-days: 7
