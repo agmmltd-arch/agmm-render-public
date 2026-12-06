@@ -1,0 +1,109 @@
+name: agmm voice v3 film timeline
+run-name: agmm voice v3 film timeline H03Bv3 (tempo 1.0)
+# build_film.py on pack H03Bv3-47644372002 at the private commit below (pace.json tempo_off: no time-stretch), exactly as the film workflow's voice
+# job runs it, to give SHOTS the word timings of the tempo-1.0 film track for film.py retime. Numbers only in this log; the timeline (it holds the
+# script words) leaves the runner encrypted: VOICEFREE_PASS (H03Bv3-film-timeline-ENC) and the operator key (H03Bv3-film-timeline-REKEY).
+on:
+  push:
+    branches: [adam/h03b-voice-v3]
+    paths: ['.github/workflows/agmm-voice-v3-filmtl.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  OLD_COMMIT: 91d35cd5787768406a505f801368322a6841b904
+  OLD_PATH: hailmary/H03B/film-voice
+  VOICE_RUN: '47644372002'
+  VOICE_LABEL: H03Bv3-47644372002
+jobs:
+  timeline:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ env.OLD_COMMIT }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ env.OLD_PATH }}
+      - name: Runtime (static ffmpeg, as the film voice job)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 numpy scipy pillow
+      - name: Voice pack (decrypt)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "$VOICE_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-$VOICE_LABEL-ENC" -D "$RUNNER_TEMP/vpack"
+          mkdir -p "$RUNNER_TEMP/voice"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/vpack/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/voice"
+      - name: Build (numbers only)
+        run: |
+          set -euo pipefail
+          cp -r "private/$OLD_PATH" "$RUNNER_TEMP/film"
+          mkdir -p "$RUNNER_TEMP/out"
+          (cd "$RUNNER_TEMP/film" && python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" > "$RUNNER_TEMP/out/build.log" 2>&1) || { echo "BUILD FAILED"; grep -E "Error|Traceback|line [0-9]+" "$RUNNER_TEMP/out/build.log" | tail -6 | cut -c1-240; exit 1; }
+          grep -E "^HOOK (SETTINGS|PAUSE)|^HOOK TEMPO|^V4 PACE|^TURN GAP|^RENORM|^CTA LETTERS|^FDUR|^BRAND WARNING" "$RUNNER_TEMP/out/build.log" | cut -c1-200 || true
+          cp "$RUNNER_TEMP/film/assets/timeline.json" "$RUNNER_TEMP/film/BUILD.json" "$RUNNER_TEMP/film/SOUND-PLAN.json" "$RUNNER_TEMP/out/"
+          python3 - <<'PY'
+          import json, os, re
+          R = os.environ["RUNNER_TEMP"]; T = json.load(open(R + "/out/timeline.json")); B = json.load(open(R + "/out/BUILD.json"))
+          S = json.load(open(R + "/film/script.json"))
+          W = lambda k: [w for w in T["words"] if w["p"] == k]
+          p5 = W("P5"); i = max(k for k, w in enumerate(p5) if w["w"].lower().startswith("into"))
+          cut = (T.get("choreo") or {}).get("p", {}).get("cut")
+          info = {"total": T["total"], "cut": cut, "cut_frame": round(float(cut) * 30) if cut is not None else None, "world_at": T["world_at"], "ink_at": T.get("ink_at"),
+                  "p1_p5_s": round(p5[-1]["e"] - W("P1")[0]["s"], 3), "hook_wpm": round(len(W("P1")) * 60 / (W("P1")[-1]["e"] - W("P1")[0]["s"]), 1),
+                  "p1_p5_wpm": round(sum(len(W(k)) for k in ("P1", "P2", "P3", "P4", "P5")) * 60 / (p5[-1]["e"] - W("P1")[0]["s"]), 1),
+                  "handover_gap_film": round(p5[i + 1]["s"] - p5[i]["e"], 3), "paragraph_at": {k: v["at"] for k, v in T["paragraphs"].items()},
+                  "first_word": {k: W(k)[0]["s"] for k in T["paragraphs"]}, "n_timeline_words": len(T["words"]),
+                  "n_script_words": sum(len(p["text"].split()) for p in S["paragraphs"]), "n_caption_words": sum(len(c.split()) for p in S["paragraphs"] for c in p["captions"]),
+                  "vo_gain_db": [min(c["gain_db"] for c in B["vo"]), max(c["gain_db"] for c in B["vo"])]}
+          print("FILM", json.dumps(info))
+          json.dump(info, open(R + "/out/film-check.json", "w"), indent=1)
+          PY
+      - name: Encrypt (VOICEFREE_PASS and the operator key)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/up" "$RUNNER_TEMP/rep"
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/film-timeline.enc"
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: H03Bv3-film-timeline-ENC
+          path: ${{ runner.temp }}/up/film-timeline.enc
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: H03Bv3-film-timeline-REKEY
+          path: ${{ runner.temp }}/rep
+          retention-days: 14
