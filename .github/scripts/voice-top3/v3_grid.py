@@ -84,6 +84,7 @@ def check_p5(script, words):
     want = norm(re.sub(r"\bAGMM\.?\s*$", "", script.strip(), flags=re.I))
     nm = " ".join(w["w"] for w in tail)
     return {"outside_err": errors(want, norm(head)), "name_ok": name_ok(nm), "name": nm, "into_s": words[i]["s"], "into_e": words[i]["e"],
+            "name_s": tail[0]["s"] if tail else None,
             "name_p": round(float(np.mean([w["p"] for w in tail])), 3) if tail else 0.0, "name_n": len(tail)}
 
 
@@ -100,24 +101,34 @@ def check_p7(script, text, words):
             "name_p": round(float(np.mean([w["p"] for w in words])), 3) if words else 0.0}
 
 
-def envelope(a, sr, into_s, into_e):
-    """(b) on the take's own energy: the first silence after "into" (>= 50 ms below peak-30 dB) is the pause; the name runs from its end to the
-    last voiced frame; letter onsets = envelope peaks inside the name at least 3 dB above the dip before them and 0.10 s apart"""
+def envelope(a, sr, into_s, into_e, name_s=None):
+    """(b) on the take's own energy: the pause is the longest silence (frames below peak-30 dB, measured over its whole extent, not clipped to the
+    search window) that touches the stretch from the start of "into" to 0.15 s after Whisper's start of the name; the name runs from the end of
+    that silence to the last voiced frame; letter onsets = envelope peaks inside the name at least 3 dB above the dip before them and 0.10 s apart.
+    (namefix run 47642990881 searched only from "into" start + 0.12 s, which cut short any pause that Whisper's late "into" start fell inside.)"""
     hop, win = int(sr * 0.01), int(sr * 0.02)
     n = max(1, (len(a) - win) // hop)
     env = np.array([20 * np.log10(np.sqrt(np.mean(a[i * hop:i * hop + win] ** 2)) + 1e-9) for i in range(n)])
     thr = env.max() - 30.0
     last = int(np.where(env >= thr)[0][-1])
-    st = int(round((into_s + 0.12) / 0.01)); pause, ns, i = 0.0, None, st
-    while i < last:
-        if env[i] < thr:
+    sil = env < thr
+    w0 = max(0, int(round(into_s / 0.01)))
+    w1 = min(last, int(round(((name_s if name_s is not None else into_e + 0.4) + 0.15) / 0.01)))
+    runs, i = [], w0
+    while i <= w1:
+        if sil[i]:
             j = i
-            while j < last and env[j] < thr: j += 1
-            if j - i >= 5: pause, ns = (j - i) * 0.01, j; break
-            i = j
+            while j > 0 and sil[j - 1]: j -= 1
+            k = i
+            while k + 1 < last and sil[k + 1]: k += 1
+            runs.append((j, k + 1)); i = k + 1
         else:
             i += 1
-    if ns is None: ns = min(last, int(round(into_e / 0.01)) + 1)
+    runs = [r for r in runs if r[1] - r[0] >= 3]
+    if runs:
+        j, k = max(runs, key=lambda r: r[1] - r[0]); pause, ns = (k - j) * 0.01, k
+    else:
+        pause, ns = 0.0, min(last, int(round(into_e / 0.01)) + 1)
     ne = last + 1
     seg = env[ns:ne]
     if len(seg) < 5:
@@ -150,10 +161,19 @@ def evaluate(key, a, sr, path, script, models):
         priv[mn] = {"text": text, "words": words, "name": c.pop("name", "")}
         r[mn] = c
     r["a_pass"] = all(r[m]["outside_err"] == 0 and r[m]["name_ok"] for m in models)
+    finish(key, r, a, sr, priv)
+    return r, priv, segs
+
+
+def finish(key, r, a, sr, priv):
+    """(b), the overall pass and the rank score; also re-run on stored grid rows (their Whisper words are kept in the private part)"""
     if key == "P5":
-        ref = r.get("medium.en") if r.get("medium.en", {}).get("into_s") is not None else r.get("small.en")
+        m = "medium.en" if r.get("medium.en", {}).get("into_s") is not None else "small.en"
+        ref = r.get(m)
         if ref and ref.get("into_s") is not None:
-            e = envelope(a, sr, ref["into_s"], ref["into_e"])
+            ws = priv[m]["words"]; toks = [re.sub(r"[^a-z]", "", w["w"].lower()) for w in ws]
+            i = max(k for k, t in enumerate(toks) if t == "into")
+            e = envelope(a, sr, ref["into_s"], ref["into_e"], ws[i + 1]["s"] if i + 1 < len(ws) else None)
         else:
             e = {"pause_s": 0.0, "name_start": None, "name_span_s": 0.0, "onsets": 0, "onset_t": [], "min_prom_db": 0.0}
         r["env"] = e
@@ -161,10 +181,9 @@ def evaluate(key, a, sr, path, script, models):
     else:
         r["b_pass"] = True
     r["pass"] = bool(r["a_pass"] and r["b_pass"] and r["c_pass"])
-    np_ = [r[m].get("name_p", 0.0) for m in models]
+    np_ = [r[m].get("name_p", 0.0) for m in ("small.en", "medium.en") if m in r]
     r["score"] = round(float(np.mean(np_)) + (0.02 * min(10.0, r["env"]["min_prom_db"]) - 0.3 * abs(r["env"]["name_span_s"] - 1.3)
                                                - 0.3 * abs(min(r["env"]["pause_s"], 0.6) - 0.3) if key == "P5" else 0.0), 4)
-    return r, priv, segs
 
 
 def public_row(r):
@@ -237,6 +256,10 @@ def assemble_mode(priv, folder, grid_dir, v3, hv1, out, label):
             r["path"] = os.path.join(os.path.dirname(f), r["file"]); cand[g["para"]].append(r)
     print("GRID takes: P5 %d, P7 %d" % (len(cand["P5"]), len(cand["P7"])), flush=True)
     sr = 24000
+    for r in cand["P5"]:                 # (b) again with the current envelope(), from the stored Whisper words (no new synthesis or transcription)
+        a, s = sf.read(r["path"], dtype="float32"); assert s == sr, s
+        finish("P5", r, a, sr, r["private"])
+        print("P5ROW " + json.dumps(public_row(r)), flush=True)
     takes, src, table = {}, {}, {}
     # ---- kept paragraphs (the approved takes of run 47639914988) and P7 seed 7, through the same strict test ----
     keep_rows = {}
