@@ -1,0 +1,158 @@
+name: AGMM alfred H30B look
+run-name: AGMM alfred H30B look ${{ inputs.label }}
+# H30B (6 Dec 2026): a picture-only look at the Alfred ending of a film folder (hand-over, story card, end card), for checking
+# the visuals before the real voice exists. NO voice pack, NO captions page, NO audio: the timeline is the folder's committed
+# assets/timeline.json with choreo refreshed by choreo.py (it stays on the runner and is never uploaded or printed), and the film
+# page holds only alfred, props, world and handover. Output: labelled stills (film second), a contact sheet, dense hand-over frames.
+# Same openfilm 0.2.5 patch and ubuntu-22.04 as agmm-alfred-bf2.yml. Nothing renders on the Mac; no media is committed.
+on:
+  workflow_dispatch:
+    inputs:
+      private_commit: { description: 40-hex commit of agmm-video-render holding the film folder, required: true }
+      project_path: { description: film folder, required: false, default: hailmary/H30B/film-voice }
+      label: { description: short label, required: true }
+      stills_fps: { description: frames per second over the whole ending, required: false, default: '2' }
+      handover_fps: { description: frames per second over the hand-over (cut .. eye + 0.3), required: false, default: '15' }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-alfred-h30b-look-${{ inputs.label }}
+  cancel-in-progress: false
+jobs:
+  look:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: agmmltd-arch/agmm-video-render
+          ref: ${{ inputs.private_commit }}
+          ssh-key: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          path: private
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: |
+            ${{ inputs.project_path }}
+      - name: Runtime (ffmpeg, Node 22, openfilm 0.2.5 patched as in par5, Pillow)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/node-v22.12.0-linux-x64/bin:$PATH"
+          python3 -m pip install --quiet --retries 4 pillow
+          npm install --prefix "$RUNNER_TEMP/of" openfilm@0.2.5 --no-audit --no-fund --loglevel=error
+          python3 - <<'PY'
+          import os
+          R = os.environ["RUNNER_TEMP"] + "/of/node_modules/openfilm/src/"
+          def sub(f, a, b):
+              t = open(R + f).read(); assert a in t, (f, a); open(R + f, "w").write(t.replace(a, b))
+          sub("host.mjs", "timeoutMs = 60_000 } = {}) {", "timeoutMs = Number(process.env.OF_FRAME_MS || 60000) } = {}) {")
+          sub("host.mjs", "const CAPTURE_MS = 30_000;", "const CAPTURE_MS = Number(process.env.OF_CAPTURE_MS || 30000);")
+          sub("host.mjs", "waitMs = 10_000, readyMs = READY_MS", "waitMs = Number(process.env.OF_WAIT_MS || 10000), readyMs = READY_MS")
+          sub("host.mjs", "const READY_MS = 60_000;", "const READY_MS = Number(process.env.OF_READY_MS || 60000);")
+          sub("timeline.mjs", "performance.now() - t0 > 10000) throw new Error(`${c.row.src}: window.film", "performance.now() - t0 > 120000) throw new Error(`${c.row.src}: window.film")
+          sub("host.mjs", "...extra];", "...extra, ...(process.env.OF_EXTRA_ARGS ? process.env.OF_EXTRA_ARGS.split(' ') : [])];")
+          print("patched openfilm")
+          PY
+          node "$RUNNER_TEMP/of/node_modules/playwright-core/cli.js" install chromium-headless-shell 2>&1 | tail -2
+      - name: Picture-only film page (no captions, no audio; timeline stays on the runner)
+        run: |
+          set -euo pipefail
+          cp -r "private/${{ inputs.project_path }}" film
+          cd film
+          python3 choreo.py assets/timeline.json > /dev/null
+          python3 - <<'PY'
+          import json
+          t = json.load(open('assets/timeline.json')); c = t['choreo']['t']; p = t['choreo']['p']
+          wa, T = t['world_at'], t['total']
+          html = f'''<!doctype html>
+          <html><head><meta charset="utf-8"><meta name="viewport" content="width=1080, height=1920"><title>look</title></head><body>
+          <section><iframe id="alfred" src="alfred.html#t=0,{T - wa:.3f}" at="{wa:.3f}"></iframe></section>
+          <section><iframe id="props" src="props.html#t=0,{T - wa:.3f}" at="{wa:.3f}"></iframe></section>
+          <section><iframe id="world" src="world.html#t=0,{T - wa:.3f}" at="{wa:.3f}"></iframe></section>
+          <section><iframe id="room" src="handover.html#t=0,{wa:.3f}"></iframe></section>
+          </body></html>
+          '''
+          open('film.html', 'w').write(html)
+          # numbers only (no words): the beat times, so each still can be matched to its beat
+          keep = ('iris_begin', 'eye', 'belly_on', 'reveal_end', 'banner', 'point_url', 'wave', 'total')
+          beats = {k: v for k, v in c.items() if k.startswith('q_') or k in keep}
+          beats['cut'] = p['cut']
+          json.dump(beats, open('../beats.json', 'w'), indent=1)
+          print(json.dumps(beats))
+          PY
+      - name: Render (whole ending at stills_fps, hand-over at handover_fps)
+        run: |
+          set -euo pipefail
+          cd film
+          read C E T < <(python3 -c "
+          import json; b=json.load(open('../beats.json')); print('%.4f %.4f %.4f'%(b['cut'], b['eye']+0.3, b['total']))")
+          cat > "$RUNNER_TEMP/run5.mjs" <<JS
+          import { render } from '$RUNNER_TEMP/of/node_modules/openfilm/src/render.mjs';
+          const [dir, a, b, out, fps] = process.argv.slice(2);
+          const t0 = Date.now(); let n = 0;
+          const opts = { scale: 1, fps: Number(fps), out, silent: true, workers: 1, onProgress: () => n++,
+            format: { video: ['-c:v', 'libx264', '-preset', 'medium', '-crf', '14'], pix: 'format=yuv420p' } };
+          const r = await render([dir, a + '-' + b], opts);
+          console.log(r.lines.join('\\n'));
+          console.log('TIMING frames=' + n + ' wall_s=' + ((Date.now() - t0) / 1000).toFixed(1));
+          JS
+          export OF_FRAME_MS=900000 OF_CAPTURE_MS=300000 OF_WAIT_MS=90000 OF_READY_MS=180000 OF_EXTRA_ARGS="--disable-gpu-watchdog"
+          go() { # name a b fps
+            for try in 1 2 3; do
+              if node "$RUNNER_TEMP/run5.mjs" . "$2" "$3" "../$1.mp4" "$4" > "../$1.log" 2>&1; then
+                if grep -qE "Shader Error|handover shader|handover link|CONTEXT_LOST|[Cc]ontext [Ll]ost|GL broken" "../$1.log"; then echo "GL failure, retry"; tail -20 "../$1.log"; continue; fi
+                tail -3 "../$1.log"; echo "$2" > "../$1.start"; return 0
+              fi
+              echo "attempt $try failed"; tail -25 "../$1.log"; sleep 8
+            done
+            return 1
+          }
+          echo "handover $C - $E at ${{ inputs.handover_fps }} fps"; go hand "$C" "$E" "${{ inputs.handover_fps }}"
+          echo "ending $C - $T at ${{ inputs.stills_fps }} fps"; go all "$C" "$T" "${{ inputs.stills_fps }}"
+      - name: Stills, contact sheets
+        env:
+          SFPS: ${{ inputs.stills_fps }}
+          HFPS: ${{ inputs.handover_fps }}
+        run: |
+          set -euo pipefail
+          mkdir -p result/all result/hand fr
+          for nm in all hand; do
+            rm -rf fr; mkdir fr
+            ffmpeg -nostdin -y -loglevel error -i "$nm.mp4" "fr/f_%05d.png"
+            FPS=$SFPS; [ "$nm" = hand ] && FPS=$HFPS
+            python3 - "$nm" "$(cat $nm.start)" "$FPS" <<'PY'
+          import glob, sys
+          from PIL import Image, ImageDraw, ImageFont
+          nm, A, fps = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+          fs = sorted(glob.glob('fr/f_*.png'))
+          print(nm, len(fs), 'frames')
+          try: font = ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', 22)
+          except Exception: font = None
+          W, H, C = 270, 480, 8
+          rows = (len(fs) + C - 1) // C
+          sheet = Image.new('RGB', (W * C, H * rows), 'black')
+          for k, p in enumerate(fs):
+              t = A + k / fps
+              im = Image.open(p).convert('RGB')
+              if nm == 'all': im.resize((540, 960), Image.LANCZOS).save('result/all/t%07.3f.jpg' % t, quality=88)
+              else: im.save('result/hand/t%07.3f.jpg' % t, quality=90)
+              th = im.resize((W, H), Image.LANCZOS); d = ImageDraw.Draw(th); d.rectangle([0, 0, 92, 28], fill='black'); d.text((4, 2), '%.2f' % t, fill='yellow', font=font)
+              sheet.paste(th, ((k % C) * W, (k // C) * H))
+          sheet.save('result/sheet_%s.jpg' % nm, quality=86)
+          PY
+          done
+          cp beats.json result/
+          grep -iE "error|✗|handover" all.log hand.log | head -20 || true
+          tail -2 all.log hand.log > result/render-tail.txt || true
+          ls -la result result/all | head -60
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: alfred-h30b-look-${{ inputs.label }}
+          path: result
+          retention-days: 7
