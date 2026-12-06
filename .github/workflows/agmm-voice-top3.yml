@@ -1,0 +1,60 @@
+name: agmm voice top3
+run-name: agmm voice top3 ${{ inputs.label }}
+# Top-3 free voice listening test, 6 Dec 2026: Qwen3-TTS (Apache-2.0), Chatterbox (MIT), Kokoro (Apache-2.0) read one neutral short script on CPU
+# runners. No names, no business data, no secrets, no paid service. Clips are kept for 1 day.
+on:
+  workflow_dispatch:
+    inputs:
+      label:
+        description: short label
+        default: t1
+        required: true
+permissions:
+  contents: read
+jobs:
+  synth:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [kokoro, chatterbox, qwen]
+    env:
+      PYTHONUNBUFFERED: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/voice-top3
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 espeak-ng sox
+          python -m pip install --upgrade pip numpy soundfile
+          case "${{ matrix.engine }}" in
+            kokoro) python -m pip install kokoro-onnx ;;
+            chatterbox) python -m pip install chatterbox-tts --extra-index-url https://download.pytorch.org/whl/cpu ;;
+            qwen) python -m pip install qwen-tts --extra-index-url https://download.pytorch.org/whl/cpu ;;
+          esac
+          python -m pip freeze | grep -i -E "^(torch|chatterbox|qwen|kokoro|transformers|numpy|onnxruntime)" | tr '\n' ' '
+      - name: Synthesize
+        run: python .github/scripts/voice-top3/synth_top3.py "${{ matrix.engine }}" "$RUNNER_TEMP/out"
+      - name: MP3 copies and runner info
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out" 2>/dev/null || exit 0
+          for f in *.wav; do [ -f "$f" ] && ffmpeg -loglevel error -y -i "$f" -b:a 192k "${f%.wav}.mp3"; done
+          ls -la; nproc; free -g | head -2; df -h / | tail -1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: voice-top3-${{ inputs.label }}-${{ matrix.engine }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
