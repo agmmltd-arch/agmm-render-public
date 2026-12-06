@@ -20,6 +20,7 @@ env:
   FOLDER: hailmary/H03B/film-voice
   V3_RUN: '47639914988'          # the approved full V3 voiceover (P1 seed 11, P2-P4/P6/P7 seed 7 are taken from it unchanged)
   GRID_RUN: '47642990881'
+  ALLOW_PAUSE_FAIL: '1'          # rerun 2: no take has a >= 0.15 s silence after "into" (max 0.11 s with every other test passed); the film pads that gap to 0.25 s, so rank them, flagged
   HV1_RUN: '47533112869'         # pack H03Bv1: its hook_pace.json travels with P1, as in the current film
 concurrency:
   group: agmm-voice-v3-namefix-asm

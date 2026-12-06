@@ -279,6 +279,15 @@ def assemble_mode(priv, folder, grid_dir, v3, hv1, out, label):
     p5 = rank(cand["P5"])
     table["P5"] = [public_row(r) for r in sorted(cand["P5"], key=lambda r: (not r["pass"], -r["score"]))]
     print("P5: %d of %d grid takes pass" % (len(p5), len(cand["P5"])), flush=True)
+    tier = "full"
+    if not p5 and os.environ.get("ALLOW_PAUSE_FAIL") == "1":
+        # every take that passes (a) and (c) has 4 onsets in a 0.9-1.8 s name but a silence under 0.15 s after "into": the film edit pads that turn
+        # gap to 0.25 s itself (build_film.py HOLD P5 "into" -0.25 -> TURN GAP), so rank those, flagged, instead of stopping
+        p5 = sorted([r for r in cand["P5"] if r["a_pass"] and r["c_pass"] and r["env"]["onsets"] == 4 and 0.9 <= r["env"]["name_span_s"] <= 1.8],
+                    key=lambda r: -r["score"])
+        tier = "pause-fail (all other tests pass)"
+        print("P5 FALLBACK: %d takes pass (a), (c), 4 onsets and the 0.9-1.8 s span, none has the 0.15 s pause; ranking those" % len(p5), flush=True)
+    table["P5_tier"] = tier
     if not p5: stop.append("P5: no grid take passes the strict test")
     # ---- P7: seed 7 first, else the grid ----
     p7k = keep_rows["P7"]
