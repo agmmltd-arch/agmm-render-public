@@ -1,0 +1,221 @@
+name: agmm voice v3 h30b p6
+run-name: agmm voice v3 H30B ending v2 (new P6 only, seeds 7 3 11 23 42 at exaggeration 0.5 and 0.65, film packs on H30Bv3B)
+# H30B ending v2 (8 Dec 2026): the owner approved a new P6. Same engine, reference and recipe as agmm-voice-v3-h30b-ab.yml (Chatterbox
+# Multilingual V3 pinned ab55923c, CC0 peter_yearsley, exaggeration 0.5 default or 0.65 = pack B); P1-P5 and P7 are copied unchanged from
+# pack H30Bv3B-47671689872 (the film's current pack). One film pack per P6 take that passes both Whisper models word for word, plus the
+# pick as H30Bv3C-<run>. Script, transcripts and audio never reach this log or a plain artifact; the private checkout is quiet.
+on:
+  push:
+    branches: [adam/h30b-voice-v3]
+    paths: ['.github/workflows/agmm-voice-v3-h30b-p6.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  PRIVATE_COMMIT: 7e1691ef02d137146721859332d80e5919c1bc18     # agmm-video-render adam/h30b-voice: script.json (new P6), request-p6.json, reference
+  FOLDER: hailmary/H30B/film-voice
+  BASE_RUN: '47671689872'
+  BASE_LABEL: H30Bv3B-47671689872
+concurrency:
+  group: agmm-voice-v3-h30b-p6
+  cancel-in-progress: false
+jobs:
+  synth:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    env:
+      PYTHONUNBUFFERED: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/voice-top3
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-v3/"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install (Chatterbox pinned to ab55923c from source; faster-whisper)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 git
+          python -m pip install --upgrade pip numpy soundfile
+          python -m pip install "chatterbox-tts @ git+https://github.com/resemble-ai/chatterbox.git@ab55923c27757c90cfcc407baa57dc25a7d25217" faster-whisper --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Synthesize and check (numbers only in this log)
+        run: python .github/scripts/voice-top3/v3_h30b_p6.py synth private "$FOLDER" "${{ matrix.shard }}" "$RUNNER_TEMP/out"
+      - name: Encrypt
+        if: always()
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/out" ] || exit 0
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/shard.enc"
+          rm -rf "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: h30b-p6-shard-${{ matrix.shard }}-ENC
+          path: ${{ runner.temp }}/shard.enc
+          retention-days: 14
+          if-no-files-found: warn
+
+  assemble:
+    needs: synth
+    if: always() && github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PYTHONUNBUFFERED: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          sparse-checkout: .github/scripts/voice-top3
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-v3/request-p6.json"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Runtime (ffmpeg, faster-whisper)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
+          python -m pip install --quiet --retries 4 numpy soundfile faster-whisper
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: h30b-p6-shard-*-ENC
+          path: ${{ runner.temp }}/senc
+      - name: Decrypt the P6 shards and the base pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          for f in "$RUNNER_TEMP"/senc/*/shard.enc; do d="$RUNNER_TEMP/s/$(basename "$(dirname "$f")")"; mkdir -p "$d"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$d"; done
+          echo "shards: $(ls "$RUNNER_TEMP/s" | wc -l)"
+          gh run download "$BASE_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-$BASE_LABEL-ENC" -D "$RUNNER_TEMP/benc"
+          mkdir -p "$RUNNER_TEMP/base"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/benc/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/base"
+          echo "base pack files: $(ls "$RUNNER_TEMP/base" | wc -l)"
+      - name: Assemble the film packs, check and encode (numbers only)
+        run: python .github/scripts/voice-top3/v3_h30b_p6.py assemble private "$FOLDER" "$RUNNER_TEMP/s" "$RUNNER_TEMP/base" "$RUNNER_TEMP/asm" "${{ github.run_id }}"
+      - name: Encrypt the film packs (VOICEFREE_PASS)
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          for p in "$RUNNER_TEMP"/asm/packs/*; do n=$(basename "$p"); s=$(echo "$n" | sed -E 's/-[0-9]+$//'); mkdir -p "$RUNNER_TEMP/up/$s"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/$s/synth-pack.enc"; echo "pack $n: $(stat -c %s "$RUNNER_TEMP/up/$s/synth-pack.enc") bytes"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s7x050-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s7x050/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s7x065-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s7x065/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s3x050-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s3x050/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s3x065-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s3x065/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s11x050-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s11x050/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s11x065-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s11x065/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s23x050-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s23x050/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s23x065-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s23x065/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s42x050-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s42x050/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: voicefree-chatterbox-H30Bv3C-s42x065-${{ github.run_id }}-ENC
+          path: ${{ runner.temp }}/up/H30Bv3C-s42x065/synth-pack.enc
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Encrypt the deliverables to the operator's key
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/asm/deliver" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/asm/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: voice-v3-H30Bv3C-REKEY
+          path: ${{ runner.temp }}/rep
+          retention-days: 14
+          if-no-files-found: warn
