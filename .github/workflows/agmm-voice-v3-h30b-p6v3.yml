@@ -1,5 +1,5 @@
 name: agmm voice v3 h30b p6v3
-run-name: agmm voice v3 H30B ending v3 (new P6 only, calmer read asked by punctuation, 18 takes, pick the slowest word-exact, film packs on H30Bv3B)
+run-name: agmm voice v3 H30B ending v3 round 2 (new P6 only, spellings of the two letters A I and a 'the' fallback, 24 takes at exaggeration 0.65, pick the slowest word-exact, film packs on H30Bv3B)
 # H30B ending v3 (8 Dec 2026): the owner approved a new P6 (ending v3). Script v3_h30b_p6v3.py, request voice-v3/request-p6v3.json.
 # Earlier: ending v2 P6 (agmm-voice-v3-h30b-p6.yml). Same engine, reference and recipe as agmm-voice-v3-h30b-ab.yml (Chatterbox
 # Multilingual V3 pinned ab55923c, CC0 peter_yearsley, exaggeration 0.5 default or 0.65 = pack B); P1-P5 and P7 are copied unchanged from
@@ -13,7 +13,8 @@ permissions:
   contents: read
   actions: read
 env:
-  PRIVATE_COMMIT: 15d369793368fd692ac47591172d2c35b064e689     # agmm-video-render adam/h30b-voice: script.json (P6 v3), request-p6v3.json, reference
+  PRIVATE_COMMIT: 4d1ff156e00800256e19171cb66890340cff9567     # agmm-video-render adam/h30b-voice: script.json (P6 v3), request-p6v3b.json (round 2), reference
+  P6_REQ: request-p6v3b.json   # round 1 (request-p6v3.json, run 48143293206): every take read 'build A I' as 'an eye'
   FOLDER: hailmary/H30B/film-voice
   BASE_RUN: '47671689872'
   BASE_LABEL: H30Bv3B-47671689872
@@ -28,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
       PYTHONUNBUFFERED: '1'
       HF_HUB_DISABLE_TELEMETRY: '1'
@@ -89,7 +90,7 @@ jobs:
       - name: Private checkout, quiet (no commit subject in this log)
         env:
           DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-v3/request-p6v3.json"
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-v3/request-p6v3b.json"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.11'

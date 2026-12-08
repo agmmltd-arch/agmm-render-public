@@ -16,7 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import v3_h30b as V
 
 SR = 24000
-REQ = "request-p6v3.json"
+import os as _os
+REQ = _os.environ.get("P6_REQ", "request-p6v3.json")
+
+
+def want_text(req, script, var):
+    """the script words a take is checked against: the paragraph's script text, or a variant's own wording (request "variant_script")"""
+    return (req.get("variant_script") or {}).get(str(var), script["P6"])
 
 
 def take_id(seed, ex, var):
@@ -48,12 +54,12 @@ def synth_mode(priv, folder, shard, out):
         name = "%s_t%d" % (key, tid)
         a, s0 = V.trim(raw, sr)
         sf.write(out / (name + ".wav"), a, sr, subtype="FLOAT")
-        pub, pv, segs = V.check(key, str(out / (name + ".wav")), script[key], models)
+        pub, pv, segs = V.check(key, str(out / (name + ".wav")), want_text(req, script, var), models)
         row = {"key": key, "seed": int(seed), "exag": float(ex), "var": int(var), "take": tid, "file": name + ".wav", "dur_s": round(len(a) / sr, 3),
                "peak": round(float(np.abs(a).max()), 4), "clip_n": int(np.sum(np.abs(a) >= 0.99)), "synth_s": round(time.perf_counter() - t1, 1)}
         row.update(pub)
         print(json.dumps(row), flush=True)
-        rows.append(dict(row, engine_text=text, script_text=script[key], private=pv))
+        rows.append(dict(row, engine_text=text, script_text=want_text(req, script, var), private=pv))
         json.dump({"shard": shard, "rows": rows}, open(out / "rows.json", "w"), indent=1, ensure_ascii=False)
 
 
@@ -76,9 +82,6 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
     print("base pack %s: %s" % (req["base"]["label"], json.dumps({k: v["take"] for k, v in btake.items()})), flush=True)
     rows = load_rows(shards_dir)
     print("P6 takes found: %d" % len(rows), flush=True)
-    sw = V.norm(script["P6"]); n = len(sw)
-    # the "..." pause: the gap after the script word that carries the ellipsis (by word position)
-    toks = script["P6"].split(); ell = [i for i, t in enumerate(toks) if t.endswith("...")]
     cands = []
     report = {"base": req["base"], "takes": [], "pick": None}
     for r in sorted(rows, key=lambda x: (x["var"], x["seed"], x["exag"])):
@@ -88,7 +91,9 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
         tmp = out / ("P6.t%d.wav" % tid)
         sf.write(tmp, a * g, SR, subtype="PCM_16")
         b, _ = sf.read(tmp, dtype="float32")
-        pub, pv, segs = V.check("P6", str(tmp), script["P6"], models)
+        WT = want_text(req, script, r["var"]); n = len(V.norm(WT))
+        toks = WT.split(); ell = [i for i, t in enumerate(toks) if t.endswith("...")]      # the "..." pause: the gap after that word
+        pub, pv, segs = V.check("P6", str(tmp), WT, models)
         ws = pv["medium.en"]["words"]; span = (ws[-1]["e"] - ws[0]["s"]) if ws else len(b) / SR
         gaps = [round(ws[i + 1]["s"] - ws[i]["e"], 3) for i in range(len(ws) - 1)] if ws else []
         ell_gap = [gaps[i] for i in ell if i < len(gaps)] if pub["whisper_pass"] and len(ws) == n else []
@@ -98,10 +103,10 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
                 "ellipsis_gap_s": ell_gap, "stop_gap_s": stop_gap, "pass": pub["whisper_pass"],
                 "word_errors": {m: pub[m]["word_errors"] for m in models}, "clip_n": int(np.sum(np.abs(b) >= 0.99))}
         print("TAKE " + json.dumps(info), flush=True)
-        report["takes"].append(dict(info, script=script["P6"], engine_text=r.get("engine_text"),
+        report["takes"].append(dict(info, script=WT, engine_text=r.get("engine_text"),
                                     whisper={m: {"text": pv[m]["text"], "diff": pv[m]["diff"], "words": pv[m]["words"]} for m in models}))
         if pub["whisper_pass"]:
-            cands.append(dict(info, tmp=str(tmp), segs=segs, pv=pv, gain=round(g, 4), a=b))
+            cands.append(dict(info, tmp=str(tmp), segs=segs, pv=pv, gain=round(g, 4), a=b, want=WT))
     if not cands:
         json.dump(report, open(deliver / "report-p6.json", "w"), indent=1, ensure_ascii=False)
         print("NO P6 TAKE PASSED WHISPER", flush=True)
@@ -110,7 +115,7 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
     order = sorted(cands, key=lambda c: (0 if c["dur_s"] <= mx else 1, 0 if abs(c["exag"] - px) < 1e-6 else 1, c["span_wpm"]))
     best = order[0]
     report["order"] = [c["take"] for c in order]
-    report["pick"] = {"seed": best["seed"], "exag": best["exag"], "var": best["var"], "take": best["take"], "span_wpm": best["span_wpm"], "dur_s": best["dur_s"],
+    report["pick"] = {"seed": best["seed"], "exag": best["exag"], "var": best["var"], "take": best["take"], "span_wpm": best["span_wpm"], "dur_s": best["dur_s"], "script": best["want"],
                       "label": "H30Bv3D-%s" % run, "rule": "passes small.en and medium.en word for word; at most %.1f s; exaggeration %.2f first; the slowest voiced pace" % (mx, px)}
     labels = {}
     for i, c in enumerate(order):
@@ -124,7 +129,7 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
             stem = "P6.t%d" % c["take"]
             shutil.copy(c["tmp"], pk / (stem + ".wav"))
             json.dump(c["segs"]["medium.en"], open(pk / (stem + ".words.json"), "w"), indent=1, ensure_ascii=False)
-            json.dump({"paragraph": "P6", "text": script["P6"], "asr_engine": "medium.en", "asr_text": c["pv"]["medium.en"]["text"],
+            json.dump({"paragraph": "P6", "text": c["want"], "asr_engine": "medium.en", "asr_text": c["pv"]["medium.en"]["text"],
                        "asr_variants": {"small.en": c["pv"]["small.en"]["text"]}, "asr_match": True, "asr_match_by": {"medium.en": True, "small.en": True},
                        "spot_fail": False, "tempo_applied": 1.0, "gain": c["gain"],
                        "engine": "Chatterbox Multilingual V3 ab55923c, peter_yearsley CC0, approved recipe, exaggeration %.2f" % c["exag"],
@@ -148,7 +153,7 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
         V.enc_mp3(np.concatenate(parts), SR, deliver / ("P5-P6-P7-%s.mp3" % tg))
     report["packs"] = labels
     json.dump(report, open(deliver / "report-p6.json", "w"), indent=1, ensure_ascii=False)
-    print("PICK " + json.dumps({k: v for k, v in report["pick"].items() if k != "rule"}), flush=True)
+    print("PICK " + json.dumps({k: v for k, v in report["pick"].items() if k not in ("rule", "script")}), flush=True)
     print("PACKS " + json.dumps(labels), flush=True)
 
 
