@@ -33,6 +33,8 @@ on:
       reuse_frames_run: { description: 'run id of an earlier film run whose Blender frames to reuse (mix/post only)', required: false, default: '' }
       reuse_alfred_run: { description: 'run id of an earlier film run whose Alfred segments to reuse', required: false, default: '' }
       base_frames_run: { description: 'run id whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
+      plate: { description: 'film: the ending background plate E01 (bdesk.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate)', required: false, default: 'render' }
+      plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames)', required: false, default: '15' }
 permissions:
   contents: read
   actions: read
@@ -51,6 +53,8 @@ jobs:
       items: ${{ steps.p.outputs.items }}
       asegs: ${{ steps.p.outputs.asegs }}
       render: ${{ steps.p.outputs.render }}
+      pitems: ${{ steps.p.outputs.pitems }}
+      plate: ${{ steps.p.outputs.plate }}
       cut: ${{ steps.c.outputs.cut }}
       cutf: ${{ steps.c.outputs.cutf }}
       assets: ${{ steps.c.outputs.assets }}
@@ -92,14 +96,20 @@ jobs:
           AS: ${{ inputs.alfred_segs }}
           MODE: ${{ inputs.mode }}
           REUSE: ${{ inputs.reuse_frames_run }}
+          PL: ${{ inputs.plate }}
+          PCH: ${{ inputs.plate_chunks }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           n = max(1, min(128, int(os.environ["CHUNKS"])))
           a = max(1, min(12, int(os.environ["AS"])))
+          pn = max(1, min(64, int(os.environ["PCH"] or "15")))
           print("items=" + json.dumps([{"chunk": c, "n": n} for c in range(n)], separators=(",", ":")))
           print("asegs=" + json.dumps([{"seg": i, "n": a} for i in range(a)], separators=(",", ":")))
+          print("pitems=" + json.dumps([{"chunk": c, "n": pn} for c in range(pn)], separators=(",", ":")))
           print("render=" + ("no" if (os.environ["REUSE"].strip() or os.environ["MODE"] == "check") else "yes"))
+          # E01 ending plate (bdesk.py): rendered in its own job so the Alfred pages wait for it, not for the story frames
+          print("plate=" + ("render" if (os.environ["MODE"] == "film" and os.environ["PL"].strip() == "render") else "no"))
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -194,6 +204,117 @@ jobs:
           path: out
           retention-days: 4
 
+  plate:
+    # E01: the ending's background plate (bdesk.py; film frames CUT_FRAME .. CUT_FRAME + 449, one locked-off camera) for
+    # the Alfred pages, rendered as JPGs (plate index p0000..p0449) plus plate.json. It carries no script text or voice,
+    # but it travels to the alfred job inside the same encrypted hand-off pattern as the voice build.
+    needs: plan
+    if: needs.plan.outputs.plate == 'render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        item: ${{ fromJSON(needs.plan.outputs.pitems) }}
+    steps:
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.private_commit }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - uses: actions/cache@v4
+        with:
+          path: ~/blender-dl
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
+      - uses: actions/cache@v4
+        with:
+          path: ~/film-assets
+          key: h30b-blender-film-assets-${{ needs.plan.outputs.akey }}
+      - name: Blender (download once, sha256 check, unpack)
+        run: |
+          set -euo pipefail
+          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+          echo "$BLSHA  $T" | sha256sum -c -
+          tar -xJf "$T" -C "$RUNNER_TEMP"
+          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null
+          python3 -m pip install --quiet pillow
+          nproc; free -g
+      - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
+        env:
+          PP: ${{ inputs.project_path }}
+          AS: ${{ needs.plan.outputs.assets }}
+        run: |
+          set -euo pipefail
+          D="private/$PP"
+          mkdir -p ~/film-assets/3d
+          if [ ! -f ~/film-assets/3d/READY ]; then
+            (cd "$D" && python3 fetch_polyhaven.py $AS) || echo "asset fetch incomplete (builders fall back)"
+            [ -d "$D/assets/3d" ] && cp -r "$D/assets/3d/." ~/film-assets/3d/
+            touch ~/film-assets/3d/READY
+          fi
+          echo "FILM_ASSETS=$HOME/film-assets" >> "$GITHUB_ENV"
+      - name: Render plate chunk ${{ matrix.item.chunk }} (E01)
+        env:
+          CI_: ${{ matrix.item.chunk }}
+          CN: ${{ matrix.item.n }}
+          RES: ${{ inputs.res }}
+          SAMP: ${{ inputs.samples }}
+          PP: ${{ inputs.project_path }}
+          MB: ${{ inputs.mblur }}
+          TL: ${{ inputs.tlimit }}
+          CUTF: ${{ needs.plan.outputs.cutf }}
+        run: |
+          set -euo pipefail
+          mkdir -p out/frames
+          "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- \
+            --frames E01 --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir out/frames \
+            --json "out/render-plate-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
+            | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-plate-$CI_.log | tail -80
+          # plate index i = film frame CUTF + i, as JPG (the pages scale it to 1080x1920)
+          python3 - <<'PY'
+          import glob, os
+          from PIL import Image
+          c = int(os.environ["CUTF"]); n = 0
+          os.makedirs("out/plate", exist_ok=True)
+          for p in sorted(glob.glob("out/frames/f*.png")):
+              f = int(os.path.basename(p)[1:5])
+              if c <= f < c + 450:
+                  Image.open(p).convert("RGB").save("out/plate/p%04d.jpg" % (f - c), quality=92); n += 1
+          print("plate jpgs", n)
+          PY
+          test -f out/plate.json && cp out/plate.json out/plate/plate.json && python3 -c "import json;d=json.load(open('out/plate.json'));print({k:v for k,v in d.items() if k!='foreman_bbox'})"
+      - name: Encrypt the plate chunk for the alfred job
+        if: always()
+        env:
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          CI_: ${{ matrix.item.chunk }}
+        run: |
+          set -euo pipefail
+          mkdir -p penc
+          tar -cf - -C out plate $(cd out && ls render-plate-*.json render-plate-*.log 2>/dev/null) | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out penc/plate.enc
+          ls -la penc; ls out/plate | wc -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: plate-${{ inputs.label }}-${{ matrix.item.chunk }}-ENC
+          path: penc/plate.enc
+          retention-days: 4
+
   voice:
     needs: plan
     if: inputs.mode == 'film' || inputs.mode == 'check'
@@ -278,8 +399,9 @@ jobs:
           retention-days: 3
 
   alfred:
-    needs: [plan, voice]
-    if: inputs.mode == 'film' && inputs.reuse_alfred_run == ''
+    needs: [plan, voice, plate]
+    # waits for the E01 plate (plate job; skipped when plate is none or a reused run id) so the pages render over it
+    if: ${{ !cancelled() && inputs.mode == 'film' && inputs.reuse_alfred_run == '' && needs.voice.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     strategy:
@@ -322,6 +444,25 @@ jobs:
           print("patched openfilm")
           PY
           node "$RUNNER_TEMP/of/node_modules/playwright-core/cli.js" install chromium-headless-shell 2>&1 | tail -2
+      - name: Ending plate E01 into the film folder (assets/plate, before the page render)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          PL: ${{ inputs.plate }}
+        run: |
+          set -euo pipefail
+          if [ "$PL" = none ] || [ -z "$PL" ]; then echo "plate: none asked"; exit 0; fi
+          if [ "$PL" = render ]; then RID="${{ github.run_id }}"; PAT="plate-${{ inputs.label }}-*-ENC"; else RID="$PL"; PAT="plate-*-ENC"; fi
+          mkdir -p praw film/assets/plate
+          gh run download "$RID" -R "${{ github.repository }}" -p "$PAT" -D praw || { echo "plate: no plate artifacts in run $RID (the pages run without it)"; exit 0; }
+          k=0; for e in $(find praw -name "plate.enc" | sort); do mkdir -p "pin/$k"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$e" | tar -x -C "pin/$k"; k=$((k + 1)); done
+          find pin -path "*/plate/p*.jpg" -exec mv -f {} film/assets/plate/ \;
+          J=$(find pin -path "*/plate/plate.json" | head -1); [ -n "$J" ] && cp "$J" film/assets/plate/plate.json
+          rm -rf praw pin
+          N=$(ls film/assets/plate | grep -c '^p[0-9]*\.jpg$' || true)
+          echo "plate: $N of 450 frames from run $RID ($k chunks); first $(ls film/assets/plate | head -2 | tr '\n' ' ')"
+          ls -la film/assets/plate/p0000.jpg film/assets/plate/plate.json
+          python3 -c "import json;d=json.load(open('film/assets/plate/plate.json'));print('plate.json', {k:v for k,v in d.items() if k!='foreman_bbox'})"
       - name: Render the Alfred ending, segment ${{ matrix.item.seg }}
         env:
           CUT: ${{ needs.plan.outputs.cut }}
