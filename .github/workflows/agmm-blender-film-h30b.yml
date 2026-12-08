@@ -606,7 +606,8 @@ jobs:
           # number and film second burned in, plus the voice build's timeline.json, so the ending can be judged frame by frame on the
           # operator's machine. Picture with captions and the timeline carry script words: they go ONLY into the encrypted bundle (enc/)
           mkdir -p ends enc/ending
-          ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf "select=gte(n\,$CUTF)*not(mod(n-$CUTF\,2)),scale=540:960:flags=lanczos" -fps_mode passthrough -start_number 0 ends/e%05d.png
+          ffmpeg -nostdin -y -loglevel warning -i result/FINAL.mp4 -vf "trim=start_frame=$CUTF,setpts=PTS-STARTPTS,select=not(mod(n\,2)),scale=540:960:flags=lanczos" -fps_mode passthrough -start_number 0 ends/e%05d.png 2>&1 | tail -3 || true
+          echo "ending stills: $(ls ends | wc -l)"
           python3 - <<'PY2'
           import glob, os
           from PIL import Image, ImageDraw, ImageFont
