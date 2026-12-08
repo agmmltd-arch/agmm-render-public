@@ -33,7 +33,7 @@ on:
       reuse_frames_run: { description: 'run id of an earlier film run whose Blender frames to reuse (mix/post only)', required: false, default: '' }
       reuse_alfred_run: { description: 'run id of an earlier film run whose Alfred segments to reuse', required: false, default: '' }
       base_frames_run: { description: 'run id whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
-      plate: { description: 'film: the ending background plate E01 (bdesk.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate)', required: false, default: 'render' }
+      plate: { description: 'film: the ending background plate E01 (bdesk.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate). Default none until the lead switches it on', required: false, default: 'none' }
       plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames)', required: false, default: '15' }
 permissions:
   contents: read
