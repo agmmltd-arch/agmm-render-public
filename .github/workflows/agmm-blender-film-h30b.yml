@@ -606,7 +606,10 @@ jobs:
           # number and film second burned in, plus the voice build's timeline.json, so the ending can be judged frame by frame on the
           # operator's machine. Picture with captions and the timeline carry script words: they go ONLY into the encrypted bundle (enc/)
           mkdir -p ends enc/ending
-          ffmpeg -nostdin -y -loglevel warning -i result/FINAL.mp4 -vf "trim=start_frame=$CUTF,setpts=PTS-STARTPTS,select=not(mod(n\,2)),scale=540:960:flags=lanczos" -fps_mode passthrough -start_number 0 ends/e%05d.png 2>&1 | tail -3 || true
+          # from alfred_cut.mp4: the ending exactly as joined into picture.mp4 (its frame 0 is film frame CUTF); trim/select on FINAL.mp4
+          # gave no frames in runs 48117589873 and 48121100045
+          ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 alfred_cut.mp4 | sed 's/^/alfred_cut frames: /'
+          ffmpeg -nostdin -y -loglevel warning -i alfred_cut.mp4 -vf "select=not(mod(n\,2)),scale=540:960:flags=lanczos" -fps_mode passthrough -start_number 0 ends/e%05d.png 2>&1 | tail -3 || true
           echo "ending stills: $(ls ends | wc -l)"
           python3 - <<'PY2'
           import glob, os
