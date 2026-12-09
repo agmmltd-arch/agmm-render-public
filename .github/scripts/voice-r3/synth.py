@@ -109,7 +109,12 @@ def synth_mode(priv, folder, engine, shard, nsh, out):
     models = V.load_whisper()
     refs = {}
     for oid in sorted({j[0] for j in mine}):
-        o = req["options"][oid]; src = priv / o["ref"]
+        o = req["options"][oid]
+        if o["ref"].startswith("artifact:"):      # a designed voice from the probe run, kept encrypted as an artifact (no media committed)
+            _, rest = o["ref"].split(":", 1); _run, art, fn = rest.split("/", 2)
+            src = pathlib.Path(os.environ["PROBE_DIR"]) / art / fn
+        else:
+            src = priv / o["ref"]
         assert hashlib.sha256(src.read_bytes()).hexdigest() == o["ref_sha256"], "reference sha256 mismatch " + oid
         dst = out / ("ref-%s.wav" % oid)
         rt, rd = prep_ref(src, dst, models)
