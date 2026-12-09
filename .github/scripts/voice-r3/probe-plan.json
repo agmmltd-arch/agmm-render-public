@@ -1,0 +1,124 @@
+{
+ "note": "Phase 1 probe, neutral text only (no reel script). Voice designs D1-D5 are VoxCPM2 descriptions.",
+ "texts": {
+  "design": "In nineteen sixty nine, a team in Houston had less computing power than the phone in your pocket. And yet... they put two people on the Moon. Here's how they did it.",
+  "short": "Every single day, thousands of small businesses lose hours to the same boring jobs. Here's the fix."
+ },
+ "designs": {
+  "D1": "A British man in his early thirties with a natural modern English accent, an energetic, confident documentary narrator for viral fact videos, punchy and upbeat, clear diction, brisk pace, strong emphasis on key words",
+  "D2": "A British woman in her thirties with a natural modern English accent, a confident, energetic documentary narrator for viral fact videos, bright and warm, crisp diction, brisk pace, lively emphasis",
+  "D3": "A British man in his fifties with a warm, deep, slightly gravelly voice, a captivating storyteller, rich dynamics, dramatic emphasis and natural pauses, moderate pace",
+  "D5": "A young British man in his twenties, a friendly, enthusiastic social media creator talking straight to camera, conversational, upbeat and quick, natural regional English accent"
+ },
+ "jobs": [
+  {
+   "engine": "voxcpm2",
+   "job": "D1",
+   "id": "vox-D1",
+   "text": "design",
+   "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "args": {
+    "style": "A British man in his early thirties with a natural modern English accent, an energetic, confident documentary narrator for viral fact videos, punchy and upbeat, clear diction, brisk pace, strong emphasis on key words",
+    "cfg": 2.0,
+    "steps": 10
+   }
+  },
+  {
+   "engine": "voxcpm2",
+   "job": "D2",
+   "id": "vox-D2",
+   "text": "design",
+   "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "args": {
+    "style": "A British woman in her thirties with a natural modern English accent, a confident, energetic documentary narrator for viral fact videos, bright and warm, crisp diction, brisk pace, lively emphasis",
+    "cfg": 2.0,
+    "steps": 10
+   }
+  },
+  {
+   "engine": "voxcpm2",
+   "job": "D3",
+   "id": "vox-D3",
+   "text": "design",
+   "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "args": {
+    "style": "A British man in his fifties with a warm, deep, slightly gravelly voice, a captivating storyteller, rich dynamics, dramatic emphasis and natural pauses, moderate pace",
+    "cfg": 2.0,
+    "steps": 10
+   }
+  },
+  {
+   "engine": "voxcpm2",
+   "job": "D5",
+   "id": "vox-D5",
+   "text": "design",
+   "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "args": {
+    "style": "A young British man in his twenties, a friendly, enthusiastic social media creator talking straight to camera, conversational, upbeat and quick, natural regional English accent",
+    "cfg": 2.0,
+    "steps": 10
+   }
+  },
+  {
+   "engine": "zonos",
+   "job": "z",
+   "id": "zon-noref",
+   "text": "short",
+   "seeds": [
+    1,
+    2
+   ],
+   "args": {
+    "emotion": [
+     0.6,
+     0.05,
+     0.05,
+     0.05,
+     0.15,
+     0.05,
+     0.1,
+     0.2
+    ],
+    "pitch_std": 60,
+    "rate": 16,
+    "lang": "en-gb"
+   }
+  },
+  {
+   "engine": "cosyvoice3",
+   "job": "c",
+   "id": "cosy-asset",
+   "text": "short",
+   "seeds": [
+    1,
+    2
+   ],
+   "ref": "$COSY_SRC/asset/zero_shot_prompt.wav",
+   "args": {}
+  }
+ ]
+}
