@@ -1,5 +1,5 @@
 name: agmm voice r3 assemble
-run-name: agmm voice r3 H30B options, assemble (VoxCPM2 + CosyVoice3 shards from run 48395302198, Zonos shards from run 48401552299)
+run-name: agmm voice r3 H30B options, final assemble (shards from runs 48395302198 VoxCPM2+CosyVoice3, 48401552299 Zonos, 48413806607 retake r3b)
 # H30B voice options round 3 (9 Dec 2026). Engines never used before for AGMM reels, all Apache-2.0: VoxCPM2 (pinned VoxCPM commit + HF snapshot),
 # Zonos v0.1 transformer, Fun-CosyVoice3 0.5B. Request voice-r3/$R3_REQ in the private repo (script, engine text, references, settings).
 # Script text, transcripts and audio never reach this log or a plain artifact: the private checkout is quiet, engine calls run with stdout and
@@ -17,8 +17,8 @@ concurrency:
   group: agmm-voice-r3-assemble
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: 7b50c8950784e3d30422245e10d99f12613e7ab6
-  R3_REQ: request-r3.json
+  PRIVATE_COMMIT: 14324744d90afb6580bee0692ec4d225bca1c732
+  R3_REQ: request-r3b.json
   FOLDER: hailmary/H30B/film-voice
   SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
   BASE_RUN: '48147429868'
@@ -54,16 +54,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh run download 48395302198 -R agmmltd-arch/agmm-render-public -p 'r3-shard-voxcpm2-*' -p 'r3-shard-cosyvoice3-*' -D "$RUNNER_TEMP/senc"
-          gh run download 48401552299 -R agmmltd-arch/agmm-render-public -p 'r3-shard-zonos-*' -D "$RUNNER_TEMP/senc"
-          ls "$RUNNER_TEMP/senc" | wc -l
+          gh run download 48395302198 -R agmmltd-arch/agmm-render-public -p 'r3-shard-voxcpm2-*' -p 'r3-shard-cosyvoice3-*' -D "$RUNNER_TEMP/senc/a"
+          gh run download 48401552299 -R agmmltd-arch/agmm-render-public -p 'r3-shard-zonos-*' -D "$RUNNER_TEMP/senc/b"
+          gh run download 48413806607 -R agmmltd-arch/agmm-render-public -p 'r3-shard-*' -D "$RUNNER_TEMP/senc/c"
+          ls -d "$RUNNER_TEMP"/senc/*/* | wc -l
       - name: Decrypt the shards and the base pack (hook_pace.json only)
         env:
           GH_TOKEN: ${{ github.token }}
           VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
         run: |
           set -euo pipefail
-          for f in "$RUNNER_TEMP"/senc/*/shard.enc; do d="$RUNNER_TEMP/s/$(basename "$(dirname "$f")")"; mkdir -p "$d"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$d"; done
+          for f in "$RUNNER_TEMP"/senc/*/*/shard.enc; do d="$RUNNER_TEMP/s/$(basename "$(dirname "$(dirname "$f")")")-$(basename "$(dirname "$f")")"; mkdir -p "$d"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$d"; done
           echo "shards: $(ls "$RUNNER_TEMP/s" | wc -l)"
           gh run download "$BASE_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-$BASE_LABEL-ENC" -D "$RUNNER_TEMP/benc"
           mkdir -p "$RUNNER_TEMP/base"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/benc/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/base"
@@ -86,8 +87,6 @@ jobs:
         with: {name: 'voicefree-chatterbox-H30Br3o4-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/H30Br3o4/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: 'voicefree-chatterbox-H30Br3w1-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/H30Br3w1/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-H30Br3w2-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/H30Br3w2/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with: {name: 'voicefree-chatterbox-H30Br3w3-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/H30Br3w3/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - name: Encrypt the deliverables to the operator's key
