@@ -5,6 +5,7 @@ run-name: agmm voice r3 H30B options (VoxCPM2, Zonos, CosyVoice3; one fixed refe
 # Script text, transcripts and audio never reach this log or a plain artifact: the private checkout is quiet, engine calls run with stdout and
 # stderr at /dev/null, shards travel encrypted (VOICEFREE_PASS), film packs are voicefree-chatterbox-<label>-ENC (the film workflow's
 # voice_run_id / voice_label inputs), and the owner's samples + report leave encrypted to the operator's key (voice-r3-H30B-REKEY).
+# Attempt 2 (run 48393177396 cancelled: a log format bug in synth.py, no takes made).
 on:
   push:
     branches: [adam/h30b-voice-options-2]

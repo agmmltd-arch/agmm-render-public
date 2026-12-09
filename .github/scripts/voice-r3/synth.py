@@ -104,7 +104,7 @@ def synth_mode(priv, folder, engine, shard, nsh, out):
     out.mkdir(parents=True, exist_ok=True)
     base, req, script = load_req(priv, folder)
     mine = jobs(req, engine)[shard::nsh]
-    print("shard %s/%d of %d: %d takes" % (engine, shard, nsh, len(jobs(req, engine)), len(mine)), flush=True)
+    print("shard %s %d/%d: %d of %d takes" % (engine, shard, nsh, len(mine), len(jobs(req, engine))), flush=True)
     if not mine: return
     models = V.load_whisper()
     refs = {}
