@@ -146,7 +146,8 @@ def synth_mode(priv, folder, engine, shard, nsh, out):
             with quiet():
                 raw = e.gen(text, seed, ref=refs[oid]["path"], **args)
         except Exception as ex:
-            print("FAIL %s %s s%d v%d %s" % (oid, key, seed, vi, type(ex).__name__), flush=True); continue
+            extra = (": " + str(ex)[:200]) if isinstance(ex, ImportError) else ""     # import errors name modules, never text
+            print("FAIL %s %s s%d v%d %s%s" % (oid, key, seed, vi, type(ex).__name__, extra), flush=True); continue
         a, s0 = V.trim(np.asarray(raw, dtype=np.float32), SR)
         name = "%s_%s_s%d_v%d" % (oid, key, seed, vi)
         sf.write(out / (name + ".wav"), a, SR, subtype="FLOAT")

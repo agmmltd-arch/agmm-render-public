@@ -1,5 +1,5 @@
 name: agmm voice r3 zonos
-run-name: agmm voice r3 H30B options, Zonos shards only (re-run because the main run Zonos env could not decode audio for the checker)
+run-name: agmm voice r3 H30B options, Zonos shards only (attempt 2, reference loaded with soundfile; 48395970543 failed every take on a torchaudio ImportError)
 # H30B voice options round 3 (9 Dec 2026). Engines never used before for AGMM reels, all Apache-2.0: VoxCPM2 (pinned VoxCPM commit + HF snapshot),
 # Zonos v0.1 transformer, Fun-CosyVoice3 0.5B. Request voice-r3/$R3_REQ in the private repo (script, engine text, references, settings).
 # Script text, transcripts and audio never reach this log or a plain artifact: the private checkout is quiet, engine calls run with stdout and

@@ -61,8 +61,9 @@ class Zon:
 
     def spk(self, ref):
         if ref not in self._spk:
-            import torchaudio
-            w, s = torchaudio.load(ref)
+            import soundfile as sf      # torchaudio.load needs torchcodec in recent torchaudio (ImportError in run 48395970543)
+            a, s = sf.read(ref, dtype="float32", always_2d=True)
+            w = self.torch.from_numpy(a.mean(1)).unsqueeze(0)
             self._spk[ref] = self.m.make_speaker_embedding(w, s)
         return self._spk[ref]
 
