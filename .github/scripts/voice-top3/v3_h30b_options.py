@@ -17,9 +17,16 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import v3_h30b as V
 
 _norm0 = V.norm
-V.norm = lambda t: ["tonnes" if w == "tons" else w for w in _norm0(t)]     # same word, Whisper's US spelling (as v3_h30b_ab.py)
+def _norm1(t):
+    """as v3_h30b_ab.py (Whisper's US spelling 'tons'), plus the spelled-out letters 'U. K.' (Whisper's punctuation) read as 'uk'"""
+    import re
+    t = re.sub(r"(?<![a-z0-9])u\.\s+k\.?(?![a-z0-9])", " uk ", t, flags=re.I)
+    return ["tonnes" if w == "tons" else w for w in _norm0(t)]
+
+
+V.norm = _norm1
 SR = 24000
-REQ = "request-options.json"
+REQ = os.environ.get("OPT_REQ", "request-options.json")
 KEYS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
 
 
