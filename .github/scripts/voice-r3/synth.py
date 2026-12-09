@@ -24,6 +24,17 @@ def _norm1(t):
     return ["tonnes" if w == "tons" else w for w in _norm0(t)]
 V.norm = _norm1
 
+_tr0 = V.transcribe
+def _tr1(model, path):
+    """decode with soundfile + soxr instead of faster-whisper's PyAV path (some engine environments carry a PyAV without metadata_errors)"""
+    if isinstance(path, str):
+        import librosa
+        a, s = sf.read(path, dtype="float32", always_2d=True); a = a.mean(1)
+        if s != 16000: a = librosa.resample(a, orig_sr=s, target_sr=16000, res_type="soxr_hq").astype(np.float32)
+        return _tr0(model, a)
+    return _tr0(model, path)
+V.transcribe = _tr1
+
 SR = 24000
 REQ = os.environ.get("R3_REQ", "request-r3.json")
 KEYS = ["P1", "P2", "P3", "P4", "P5", "P6", "P7"]
