@@ -3,7 +3,7 @@
   conditioning), Fun-CosyVoice3 0.5B (FunAudioLLM, zero-shot cloning and instruct). CPU only. Every adapter returns float32 mono at 24 kHz.
 Nothing here prints text: callers log ids and numbers only.
 """
-import os, sys, time
+import os, sys, time, json
 import numpy as np
 
 SR = 24000
@@ -26,6 +26,13 @@ class Vox:
         from huggingface_hub import snapshot_download
         rev = os.environ.get("VOX_REV_FULL") or None
         p = snapshot_download("openbmb/VoxCPM2", revision=rev)
+        dt = os.environ.get("VOX_DTYPE", "float32")      # bf16 on CPUs without native bf16 ran 8x slower in the probe (RTF 33 vs 4)
+        if dt:
+            q = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), "voxcpm2-local"); os.makedirs(q, exist_ok=True)
+            for f in os.listdir(p):
+                if f != "config.json" and not os.path.exists(os.path.join(q, f)): os.symlink(os.path.realpath(os.path.join(p, f)), os.path.join(q, f))
+            c = json.load(open(os.path.join(p, "config.json"))); c["dtype"] = dt; json.dump(c, open(os.path.join(q, "config.json"), "w"))
+            p = q
         from voxcpm import VoxCPM
         self.m = VoxCPM.from_pretrained(p, load_denoiser=False, optimize=False, device="cpu")
         self.sr = int(self.m.tts_model.sample_rate)

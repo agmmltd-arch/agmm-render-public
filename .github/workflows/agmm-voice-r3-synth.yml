@@ -5,7 +5,7 @@ run-name: agmm voice r3 H30B options (VoxCPM2, Zonos, CosyVoice3; one fixed refe
 # Script text, transcripts and audio never reach this log or a plain artifact: the private checkout is quiet, engine calls run with stdout and
 # stderr at /dev/null, shards travel encrypted (VOICEFREE_PASS), film packs are voicefree-chatterbox-<label>-ENC (the film workflow's
 # voice_run_id / voice_label inputs), and the owner's samples + report leave encrypted to the operator's key (voice-r3-H30B-REKEY).
-# Attempt 2 (run 48393177396 cancelled: a log format bug in synth.py, no takes made).
+# Attempt 3 (48393177396 cancelled: a log format bug; 48393760626 cancelled: Zonos env kept an old av that faster-whisper 1.2 cannot open files with; VoxCPM2 now float32 on CPU).
 on:
   push:
     branches: [adam/h30b-voice-options-2]
@@ -77,6 +77,9 @@ jobs:
           esac
           python -m pip install soundfile librosa soxr faster-whisper webrtcvad-wheels --extra-index-url https://download.pytorch.org/whl/cpu
           python -m pip install --no-deps resemblyzer==0.1.4
+          python -m pip install -U "av>=14"     # faster-whisper 1.2 needs av.open(metadata_errors=...); an engine may pull an older av
+          python -c "import av, faster_whisper; print('av', av.__version__)"
+          grep -m1 "model name" /proc/cpuinfo; grep -o -m1 -E "avx512_bf16|amx_bf16" /proc/cpuinfo || echo "no native bf16"; nproc
           python -m pip freeze | grep -i -E "^(torch|voxcpm|zonos|transformers|faster|numpy)" | tr '\n' ' '
       - name: Designed reference voices (probe run 48385803080, encrypted artifacts)
         env:

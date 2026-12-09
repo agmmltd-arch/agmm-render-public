@@ -122,8 +122,10 @@ def synth_mode(priv, folder, engine, shard, nsh, out):
         refs[oid] = {"path": str(dst), "text": rt, "emb": embed(ra, SR)}
         print("ref %s ok: %.2f s" % (oid, rd), flush=True)
     import engines as E
+    t0 = time.perf_counter()
     with quiet():
         e = E.ENGINES[engine]()
+    print("engine %s loaded in %.0f s" % (engine, time.perf_counter() - t0), flush=True)
     rows = []
     for oid, key, seed, vi in mine:
         o = req["options"][oid]; args = dict(o.get("args", {})); t1 = time.perf_counter()
