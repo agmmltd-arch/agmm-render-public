@@ -20,7 +20,7 @@ import v3_h30b as V
 
 _norm0 = V.norm
 def _norm1(t):
-    t = re.sub(r"(?<![a-z0-9])u\.?\s*-?\s*k\.?(?![a-z0-9])", " uk ", t, flags=re.I)
+    t = re.sub(r"(?<![a-z0-9])u(?:[.\s-])+k\.?(?![a-z0-9])", " uk ", t, flags=re.I)     # "U. K.", "U K", "U-K"; a bare "uk" is left alone
     return ["tonnes" if w == "tons" else w for w in _norm0(t)]
 V.norm = _norm1
 
@@ -59,8 +59,8 @@ def load_req(priv, folder):
     return base, json.load(open(base / "voice-r3" / REQ)), V.script_texts(base)
 
 
-def variants(req, key):
-    v = req["engine_text"][key]
+def variants(req, key, o=None):
+    v = ((o or {}).get("engine_text") or {}).get(key) or req["engine_text"][key]
     return v if isinstance(v, list) else [v]
 
 
@@ -69,8 +69,8 @@ def jobs(req, engine=None):
     for oid in sorted(req["options"]):
         o = req["options"][oid]
         if engine and o["engine"] != engine: continue
-        for k in KEYS:
-            for vi in range(len(variants(req, k))):
+        for k in o.get("keys", KEYS):
+            for vi in range(len(variants(req, k, o))):
                 for s in o.get("seeds", req["seeds"]):
                     out.append((oid, k, int(s), vi))
     return out
@@ -141,7 +141,7 @@ def synth_mode(priv, folder, engine, shard, nsh, out):
     for oid, key, seed, vi in mine:
         o = req["options"][oid]; args = dict(o.get("args", {})); t1 = time.perf_counter()
         if args.pop("ref_text", None) == "auto": args["ref_text"] = refs[oid]["text"]
-        text = variants(req, key)[vi]
+        text = variants(req, key, o)[vi]
         try:
             with quiet():
                 raw = e.gen(text, seed, ref=refs[oid]["path"], **args)
@@ -199,24 +199,44 @@ def choose(cands, P, key):
     return sorted(cands, key=sc)
 
 
-def hook_beat(a, words, after_word, target_s):
-    """make the silence after `after_word` (first match) at least target_s: insert zeros at the quietest 10 ms point between that word's end
-    and the next word's start, with 8 ms fades either side. Returns (audio, inserted_s, gap_before_s)."""
+def _silences(a, lo_s, hi_s, rel_db=-38.0):
+    """runs of 10 ms frames quieter than rel_db below the clip peak, inside [lo_s, hi_s]; [(start_s, end_s)]"""
+    hop = int(0.01 * SR); ref = float(np.max(np.abs(a))) + 1e-9; out = []; cur = None
+    for k in range(max(0, int(lo_s * SR)), min(len(a) - hop, int(hi_s * SR)), hop):
+        q = 20 * np.log10(np.sqrt(np.mean(a[k:k + hop] ** 2)) / ref + 1e-9) < rel_db
+        if q and cur is None: cur = k
+        if not q and cur is not None: out.append((cur / SR, k / SR)); cur = None
+    if cur is not None: out.append((cur / SR, min(len(a), int(hi_s * SR)) / SR))
+    return out
+
+
+def beat_after(a, words, after_word):
+    """the longest silence (energy, not Whisper edges) between after_word and the next word, searched 0.35 s either side"""
     i = next((j for j, w in enumerate(words) if re.sub(r"[^a-z]", "", w["w"].lower()) == after_word), None)
-    if i is None or i + 1 >= len(words): return a, 0.0, None
-    e, s = words[i]["e"], words[i + 1]["s"]; gap = max(0.0, s - e)
-    if gap >= target_s: return a, 0.0, round(gap, 3)
-    lo, hi = int(max(0, e - 0.03) * SR), int(min(len(a) / SR, s + 0.03) * SR)
-    hop = int(0.01 * SR)
-    if hi - lo < hop: cut = int(((e + s) / 2) * SR)
-    else:
-        en = [float(np.mean(a[k:k + hop] ** 2)) for k in range(lo, hi - hop + 1, hop // 2)]
+    if i is None or i + 1 >= len(words): return None, None
+    sil = _silences(a, words[i]["e"] - 0.35, words[i + 1]["s"] + 0.35)
+    if not sil: return 0.0, (words[i]["e"] + words[i + 1]["s"]) / 2.0
+    s0, s1 = max(sil, key=lambda x: x[1] - x[0])
+    return round(s1 - s0, 3), (s0 + s1) / 2.0
+
+
+def hook_beat(a, words, after_word, target_s):
+    """make the silence after `after_word` at least target_s by adding zeros in the middle of the existing silence (energy-detected);
+    with no silence, at the quietest 10 ms point near the word boundary, with 8 ms fades. Returns (audio, inserted_s, gap_before_s)."""
+    gap, mid = beat_after(a, words, after_word)
+    if gap is None: return a, 0.0, None
+    if gap >= target_s: return a, 0.0, gap
+    cut = int(mid * SR)
+    if gap == 0.0:
+        hop = int(0.01 * SR); lo, hi = max(0, cut - int(0.06 * SR)), min(len(a) - hop, cut + int(0.06 * SR))
+        en = [float(np.mean(a[k:k + hop] ** 2)) for k in range(lo, hi, hop // 2)] or [0.0]
         cut = lo + int(np.argmin(en)) * (hop // 2) + hop // 2
     add = target_s - gap; f = int(0.008 * SR)
     x, y = a[:cut].copy(), a[cut:].copy()
-    if len(x) > f: x[-f:] *= np.linspace(1, 0, f, dtype=np.float32)
-    if len(y) > f: y[:f] *= np.linspace(0, 1, f, dtype=np.float32)
-    return np.concatenate([x, np.zeros(int(add * SR), dtype=np.float32), y]), round(add, 3), round(gap, 3)
+    if gap == 0.0:
+        if len(x) > f: x[-f:] *= np.linspace(1, 0, f, dtype=np.float32)
+        if len(y) > f: y[:f] *= np.linspace(0, 1, f, dtype=np.float32)
+    return np.concatenate([x, np.zeros(int(add * SR), dtype=np.float32), y]), round(add, 3), gap
 
 
 def cut_tail(a, words):
@@ -246,6 +266,11 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
     deliver, packs = out / "deliver", out / "packs"
     deliver.mkdir(parents=True, exist_ok=True); packs.mkdir(parents=True, exist_ok=True)
     rows = load_rows(shards_dir)
+    for r in rows:      # re-score every take with the current checker (run 48411857956 scored "agmm.co.uk" one word short)
+        for mn in ("small.en", "medium.en"):
+            n, ops = V.diff(V.norm(script[r["key"]]), V.norm(r["private"][mn]["text"]))
+            r[mn]["word_errors"] = n; r["private"][mn]["diff"] = ops
+        r["whisper_pass"] = all(r[mn]["word_errors"] == 0 for mn in ("small.en", "medium.en"))
     want = set(jobs(req)); have = {(r["oid"], r["key"], r["seed"], r["v"]) for r in rows}
     print("takes %d of %d (missing %d)" % (len(have & want), len(want), len(want - have)), flush=True)
     models = V.load_whisper()
@@ -275,8 +300,7 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
             pth = os.path.join(str(out), "%s_P1_hook.wav" % oid); sf.write(pth, b, SR, subtype="FLOAT")
             pub, pv, segs = V.check("P1", pth, script["P1"], models)
             p1 = {"path": pth, "added_s": add, "gap_before_s": gap0, "pass": pub["whisper_pass"], "pv": pv, "segs": segs, "a": b}
-            ws = pv["medium.en"]["words"]; i = next((j for j, w in enumerate(ws) if re.sub(r"[^a-z]", "", w["w"].lower()) == HB["after_word"]), None)
-            p1["gap_after_s"] = round(ws[i + 1]["s"] - ws[i]["e"], 3) if i is not None and i + 1 < len(ws) else None
+            p1["gap_after_s"] = beat_after(b, pv["medium.en"]["words"], HB["after_word"])[0]
             if not pub["whisper_pass"] and r["whisper_pass"]: p1 = dict(p1, rejected=True)
         def take_audio(k):
             r, m = sel[k]
@@ -342,10 +366,9 @@ def assemble_mode(priv, folder, shards_dir, basep, out, run):
                 # P1 pace and the hook beat as heard in the sample
                 p1n = len(V.norm(script["P1"])); p1w = ws[:p1n]
                 p1_wpm = round(p1n * 60.0 / max(0.1, p1w[-1]["e"] - p1w[0]["s"]), 1) if len(p1w) == p1n else None
-                fi = next((j for j, w in enumerate(ws[:p1n]) if re.sub(r"[^a-z]", "", w["w"].lower()) == (HB or {}).get("after_word")), None)
                 smp = {"file": nm + ".wav", "dur_s": round(len(x) / SR, 3), "words": n, "wpm_overall": round(n * 60.0 / (len(x) / SR), 1),
                        "span_wpm": round(n * 60.0 / max(0.1, (ws[-1]["e"] - ws[0]["s"]) if ws else len(x) / SR), 1), "longest_gap_s": round(max(gaps or [0.0]), 3),
-                       "p1_span_wpm": p1_wpm, "beat_after_finished_s": round(ws[fi + 1]["s"] - ws[fi]["e"], 3) if fi is not None and fi + 1 < len(ws) else None,
+                       "p1_span_wpm": p1_wpm, "beat_after_finished_s": beat_after(x, ws, (HB or {}).get("after_word", "finished"))[0],
                        "clip_n_before_limit": clip0, "f0_hz": f0, "f0_spread_st": spread, "f0_range_st": rng,
                        "lufs_in": L0, "lufs_out": L1, "peak_dbfs_out": pkdb,
                        "pass": pub["whisper_pass"], "word_errors": {mn: pub[mn]["word_errors"] for mn in models},

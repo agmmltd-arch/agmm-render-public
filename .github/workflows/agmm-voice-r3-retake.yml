@@ -1,0 +1,104 @@
+name: agmm voice r3 retake
+run-name: agmm voice r3 H30B options, retake round r3b (P6 punctuation variants for all, Zonos o2 milder, CosyVoice3 o3/w1 speed 1.12)
+# H30B voice options round 3 (9 Dec 2026). Engines never used before for AGMM reels, all Apache-2.0: VoxCPM2 (pinned VoxCPM commit + HF snapshot),
+# Zonos v0.1 transformer, Fun-CosyVoice3 0.5B. Request voice-r3/$R3_REQ in the private repo (script, engine text, references, settings).
+# Script text, transcripts and audio never reach this log or a plain artifact: the private checkout is quiet, engine calls run with stdout and
+# stderr at /dev/null, shards travel encrypted (VOICEFREE_PASS), film packs are voicefree-chatterbox-<label>-ENC (the film workflow's
+# voice_run_id / voice_label inputs), and the owner's samples + report leave encrypted to the operator's key (voice-r3-H30B-REKEY).
+# Attempt 3 (48393177396 cancelled: a log format bug; 48393760626 cancelled: Zonos env kept an old av that faster-whisper 1.2 cannot open files with; VoxCPM2 now float32 on CPU).
+on:
+  push:
+    branches: [adam/h30b-voice-options-2]
+    paths: ['.github/workflows/agmm-voice-r3-retake.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-voice-r3-retake
+  cancel-in-progress: false
+env:
+  PRIVATE_COMMIT: 14324744d90afb6580bee0692ec4d225bca1c732
+  R3_REQ: request-r3b.json
+  FOLDER: hailmary/H30B/film-voice
+  SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
+  BASE_RUN: '48147429868'
+  BASE_LABEL: H30Bv3D-48147429868
+  VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
+  VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
+  ZONOS_COMMIT: bc40d98e1e1ab54fc65c483be127a90e3c7c0645
+  ZONOS_REV: 9d8331fc49cb5ba8aad2bb56cafd809c66598f4e
+  COSY_COMMIT: 074ca6dc9e80a2f424f1f74b48bdd7d3fea531cc
+  COSY_REV: 29e01c4e8d000f4bcd70751be16fa94bf3d85a18
+jobs:
+  synth:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        include: [{"engine": "voxcpm2", "shard": 0, "n": 4, "py": "3.11"}, {"engine": "voxcpm2", "shard": 1, "n": 4, "py": "3.11"}, {"engine": "voxcpm2", "shard": 2, "n": 4, "py": "3.11"}, {"engine": "voxcpm2", "shard": 3, "n": 4, "py": "3.11"}, {"engine": "cosyvoice3", "shard": 0, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 1, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 2, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 3, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 4, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 5, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 6, "n": 8, "py": "3.10"}, {"engine": "cosyvoice3", "shard": 7, "n": 8, "py": "3.10"}, {"engine": "zonos", "shard": 0, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 1, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 2, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 3, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 4, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 5, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 6, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 7, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 8, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 9, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 10, "n": 12, "py": "3.12"}, {"engine": "zonos", "shard": 11, "n": 12, "py": "3.12"}]
+    env: {PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1'}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 1, sparse-checkout: .github/scripts}
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/voice-r3" "$SAMREF"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '${{ matrix.py }}'}
+      - name: Install ${{ matrix.engine }} (pinned) + checkers
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 espeak-ng sox libsox-dev
+          python -m pip install --upgrade pip
+          case "${{ matrix.engine }}" in
+            voxcpm2)
+              python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+              python -m pip install "voxcpm @ git+https://github.com/OpenBMB/VoxCPM.git@$VOXCPM_COMMIT" --extra-index-url https://download.pytorch.org/whl/cpu ;;
+            zonos)
+              python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+              git clone -q https://github.com/Zyphra/Zonos.git "$RUNNER_TEMP/zonos" && git -C "$RUNNER_TEMP/zonos" -c advice.detachedHead=false checkout -q "$ZONOS_COMMIT"
+              python -m pip install -e "$RUNNER_TEMP/zonos" --extra-index-url https://download.pytorch.org/whl/cpu ;;
+            cosyvoice3)
+              git clone -q https://github.com/FunAudioLLM/CosyVoice.git "$RUNNER_TEMP/cv"
+              git -C "$RUNNER_TEMP/cv" -c advice.detachedHead=false checkout -q "$COSY_COMMIT"
+              git -C "$RUNNER_TEMP/cv" submodule update -q --init --recursive
+              python -m pip install torch==2.3.1 torchaudio==2.3.1 --index-url https://download.pytorch.org/whl/cpu
+              python -m pip install "setuptools<70" wheel
+              python -m pip install --no-build-isolation openai-whisper==20231117
+              python -m pip install conformer==0.3.2 diffusers==0.29.0 hydra-core==1.3.2 HyperPyYAML==1.2.3 inflect==7.3.1 librosa==0.10.2 lightning==2.2.4 \
+                modelscope==1.20.0 omegaconf==2.3.0 onnx==1.16.0 onnxruntime==1.18.0 protobuf==4.25.* pyworld==0.3.4 \
+                soundfile transformers==4.51.3 x-transformers==2.11.24 wetext==0.0.4 numpy==1.26.4 gdown==5.1.0 matplotlib==3.7.5 wget==3.2 pyarrow==18.1.0 \
+                pydantic==2.7.0 rich==13.7.1 huggingface_hub
+              echo "COSY_SRC=$RUNNER_TEMP/cv" >> "$GITHUB_ENV" ;;
+          esac
+          python -m pip install soundfile librosa soxr faster-whisper webrtcvad-wheels --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-deps resemblyzer==0.1.4
+          python -m pip install -U "av>=14"     # faster-whisper 1.2 needs av.open(metadata_errors=...); an engine may pull an older av
+          python -c "import av, faster_whisper; print('av', av.__version__)"
+          grep -m1 "model name" /proc/cpuinfo; grep -o -m1 -E "avx512_bf16|amx_bf16" /proc/cpuinfo || echo "no native bf16"; nproc
+          python -m pip freeze | grep -i -E "^(torch|voxcpm|zonos|transformers|faster|numpy)" | tr '\n' ' '
+      - name: Designed reference voices (probe run 48385803080, encrypted artifacts)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          for a in D1 D2 D3 D5; do gh run download 48385803080 -R agmmltd-arch/agmm-render-public -n "r3p-vox-$a-ENC" -D "$RUNNER_TEMP/penc/$a"; mkdir -p "$RUNNER_TEMP/probe/r3p-vox-$a-ENC"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/penc/$a/g.enc" | tar -x -C "$RUNNER_TEMP/probe/r3p-vox-$a-ENC"; done
+          echo "PROBE_DIR=$RUNNER_TEMP/probe" >> "$GITHUB_ENV"
+      - name: Synthesize and check (ids and numbers only in this log)
+        run: python .github/scripts/voice-r3/synth.py synth private "$FOLDER" "${{ matrix.engine }}" "${{ matrix.shard }}" "${{ matrix.n }}" "$RUNNER_TEMP/out"
+      - name: Encrypt
+        if: always()
+        env: {VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}'}
+        run: |
+          set -euo pipefail; [ -d "$RUNNER_TEMP/out" ] || exit 0
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/shard.enc"; rm -rf "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: 'r3-shard-${{ matrix.engine }}-${{ matrix.shard }}-ENC', path: '${{ runner.temp }}/shard.enc', retention-days: 14, if-no-files-found: warn}
+
