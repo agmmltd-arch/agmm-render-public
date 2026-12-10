@@ -112,15 +112,33 @@ def synth_mode(priv, folder, shard, nsh, out):
 
 
 # ------------------------------------------------------------------ assemble ------------------------------------------------------------------
-def para_words(ws, keys, script):
-    """split a pass's Whisper words into paragraphs by normalised token counts"""
-    out, i = {}, 0
+def starts(ws, keys, script):
+    """index of the first Whisper word of each paragraph: the script's normalised tokens are aligned to the Whisper tokens (difflib), and a
+    paragraph starts at the first word matched to one of its tokens (so a name Whisper splits, "AG" "MM", stays with its own paragraph)"""
+    import difflib
+    st, wt = [], []
     for k in keys:
-        n, run, grp = len(V.norm(script[k])), 0, []
-        while i < len(ws) and run < n:
-            run += len(V.norm(ws[i]["w"])); grp.append(ws[i]); i += 1
-        out[k] = grp
+        for t in V.norm(script[k]): st.append((t, k))
+    for i, w in enumerate(ws):
+        for t in V.norm(w["w"]): wt.append((t, i))
+    sm = difflib.SequenceMatcher(None, [t for t, _ in st], [t for t, _ in wt], autojunk=False)
+    first = {}
+    for blk in sm.get_matching_blocks():
+        for j in range(blk.size):
+            k = st[blk.a + j][1]; wi = wt[blk.b + j][1]
+            if k not in first or wi < first[k]: first[k] = wi
+    out, prev = [], 0
+    for n, k in enumerate(keys):
+        v = 0 if n == 0 else first.get(k)
+        if v is None or v < prev: v = prev
+        out.append(v); prev = v
     return out
+
+
+def para_words(ws, keys, script):
+    """split a pass's Whisper words into paragraphs (see starts)"""
+    b = starts(ws, keys, script) + [len(ws)]
+    return {k: ws[b[i]:b[i + 1]] for i, k in enumerate(keys)}
 
 
 def score_pass(r, script, mode):
@@ -235,6 +253,14 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
         ok = [r for r in rows if r["cfg"] == oid and r["whisper_pass"] and not r["clip_n"] and (r.get("sim_ref") or 0) >= req["min_sim"]]
         for r in ok: r["_score"] = score_pass(r, script, mode)
         whole = sorted([r for r in ok if tuple(r["keys"]) == full_keys], key=lambda r: -r["_score"])
+        flag = None
+        if not whole:
+            def only_youve(r):
+                return all(all(d["script"] == "youve" and d["heard"] == "you" for d in r["private"][mn]["diff"]) for mn in ("small.en", "medium.en"))
+            near = [r for r in rows if r["cfg"] == oid and tuple(r["keys"]) == full_keys and not r["clip_n"] and (r.get("sim_ref") or 0) >= req["min_sim"] and only_youve(r)]
+            for r in near: r["_score"] = score_pass(r, script, mode)
+            whole = sorted(near, key=lambda r: -r["_score"])
+            if whole: flag = "no word-perfect pass in this config: the chosen whole-script pass's only miss is you've heard as you"
         if whole:
             chosen = [whole[0]]; how = "one pass (whole script)"
         else:
@@ -245,7 +271,7 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
             else:
                 print("OPTION %s: no word-perfect pass" % oid, flush=True); rep["options"][oid] = {"error": "no word-perfect pass"}; continue
         o = build_option(oid, [piece(r) for r in chosen], script, models, out, deliver, packs, run, req, basep, desc, gb, cap)
-        o["how"] = how; o["passes"] = [{k: r.get(k) for k in ("pass", "cfg", "seed", "keys", "sim_ref", "f0_spread_st", "span_wpm", "hook_wpm", "_score")} for r in chosen]
+        o["how"] = how; o["flag"] = flag; o["passes"] = [{k: r.get(k) for k in ("pass", "cfg", "seed", "keys", "sim_ref", "f0_spread_st", "span_wpm", "hook_wpm", "_score")} for r in chosen]
         rep["options"][oid] = o
     # ---- C: the round-3 option-4 takes, unchanged; the fastest clean hook take; tight gaps ----
     old = Q.load_rows(old_dir, "o4") if old_dir and os.path.isdir(old_dir) else []
@@ -267,7 +293,7 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
         o = build_option("C", segs, script, models, out, deliver, packs, run, req, basep, "voxcpm2-sam-round3-takes-tight", lambda k: req["c_gaps_s"].get(k, req["c_gaps_s"]["all"]), cap)
         o["how"] = "round-3 option-4 takes unchanged, fastest word-perfect hook take, tight gaps"; rep["options"]["C"] = o
     json.dump(rep, open(deliver / "report-r5.json", "w"), indent=1, ensure_ascii=False)
-    summ = {oid: {k: o.get(k) for k in ("label", "how", "dur_s", "pass", "word_errors", "longest_gap_s", "gaps_over_0_45", "hook_wpm", "overall_wpm", "hook_to_p2_gap_s", "pack_all_match", "f0_spread_st", "lufs_out", "clip_n", "para_wpm")} for oid, o in rep["options"].items()}
+    summ = {oid: {k: o.get(k) for k in ("label", "how", "dur_s", "pass", "word_errors", "longest_gap_s", "gaps_over_0_45", "hook_wpm", "overall_wpm", "hook_to_p2_gap_s", "pack_all_match", "f0_spread_st", "lufs_out", "clip_n", "para_wpm", "flag")} for oid, o in rep["options"].items()}
     json.dump(summ, open(deliver / "summary.json", "w"), indent=1)
     print("SUMMARY " + json.dumps(summ), flush=True)
 
