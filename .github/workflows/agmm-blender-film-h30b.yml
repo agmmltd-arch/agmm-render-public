@@ -34,7 +34,8 @@ on:
       reuse_alfred_run: { description: 'run id of an earlier film run whose Alfred segments to reuse', required: false, default: '' }
       base_frames_run: { description: 'run id whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
       plate: { description: 'film: the ending background plate E01 (bdesk.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate). Default none until the lead switches it on', required: false, default: 'none' }
-      plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames)', required: false, default: '15' }
+      plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames, or timing e01_frames)', required: false, default: '15' }
+      retime: { description: '1 = every timing follows THIS voice pack (film.py retime in the voice job: shots, dissolves, counters, sound cues, the ending beats and the plate length); 0 = the committed timing.json', required: false, default: '0' }
 permissions:
   contents: read
   actions: read
@@ -46,9 +47,11 @@ env:
   BLSHA: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204
 jobs:
   plan:
+    # after the voice job: with retime=1 every timing (the cut included) comes from this run's voice build
+    needs: voice
     if: github.repository == 'agmmltd-arch/agmm-render-public'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
     outputs:
       items: ${{ steps.p.outputs.items }}
       asegs: ${{ steps.p.outputs.asegs }}
@@ -59,6 +62,7 @@ jobs:
       cutf: ${{ steps.c.outputs.cutf }}
       assets: ${{ steps.c.outputs.assets }}
       akey: ${{ steps.c.outputs.akey }}
+      e01n: ${{ steps.c.outputs.e01n }}
     steps:
       - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
         env:
@@ -79,13 +83,26 @@ jobs:
           git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
           rm -f "$K"; rm -rf private/.git
           echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - name: Voice timing (retime=1, from this run's voice job; numbers only, encrypted between jobs)
+        if: inputs.retime == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          ok=0; for n in 1 2 3; do if gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "timing-${{ inputs.label }}-ENC" -D tenc; then ok=1; break; fi; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "timing-${{ inputs.label }}-ENC not downloadable"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"
+          rm -rf tenc
+          python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
       - id: c
         name: The cut to the Alfred ending (follows the voice, from film.py + timing.json)
         env:
           PP: ${{ inputs.project_path }}
         run: |
           set -euo pipefail
-          python3 -c "import sys; sys.path.insert(0, 'private/$PP'); import film as F; print('cut=%.6f' % F.CUT_T); print('cutf=%d' % F.CUT_FRAME)" | tee -a "$GITHUB_OUTPUT"
+          python3 -c "import sys; sys.path.insert(0, 'private/$PP'); import film as F; print('cut=%.6f' % F.CUT_T); print('cutf=%d' % F.CUT_FRAME); print('e01n=%d' % F.E01_FRAMES)" | tee -a "$GITHUB_OUTPUT"
           A=$(python3 "private/$PP/film.py" assets)
           echo "assets=$A" | tee -a "$GITHUB_OUTPUT"
           echo "akey=$(echo "$A" | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
@@ -143,6 +160,19 @@ jobs:
           git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
           rm -f "$K"; rm -rf private/.git
           echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - name: Voice timing (retime=1, from this run's voice job; numbers only, encrypted between jobs)
+        if: inputs.retime == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          ok=0; for n in 1 2 3; do if gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "timing-${{ inputs.label }}-ENC" -D tenc; then ok=1; break; fi; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "timing-${{ inputs.label }}-ENC not downloadable"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"
+          rm -rf tenc
+          python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
       - uses: actions/cache@v4
         with:
           path: ~/blender-dl
@@ -235,6 +265,19 @@ jobs:
           git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
           rm -f "$K"; rm -rf private/.git
           echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - name: Voice timing (retime=1, from this run's voice job; numbers only, encrypted between jobs)
+        if: inputs.retime == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          ok=0; for n in 1 2 3; do if gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "timing-${{ inputs.label }}-ENC" -D tenc; then ok=1; break; fi; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "timing-${{ inputs.label }}-ENC not downloadable"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"
+          rm -rf tenc
+          python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
       - uses: actions/cache@v4
         with:
           path: ~/blender-dl
@@ -278,6 +321,7 @@ jobs:
           MB: ${{ inputs.mblur }}
           TL: ${{ inputs.tlimit }}
           CUTF: ${{ needs.plan.outputs.cutf }}
+          E01N: ${{ needs.plan.outputs.e01n }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
@@ -289,11 +333,11 @@ jobs:
           python3 - <<'PY'
           import glob, os
           from PIL import Image
-          c = int(os.environ["CUTF"]); n = 0
+          c = int(os.environ["CUTF"]); N = int(os.environ.get("E01N") or 450); n = 0
           os.makedirs("out/plate", exist_ok=True)
           for p in sorted(glob.glob("out/frames/f*.png")):
               f = int(os.path.basename(p)[1:5])
-              if c <= f < c + 450:
+              if c <= f < c + N:
                   Image.open(p).convert("RGB").save("out/plate/p%04d.jpg" % (f - c), quality=92); n += 1
           print("plate jpgs", n)
           PY
@@ -316,52 +360,79 @@ jobs:
           retention-days: 4
 
   voice:
-    needs: plan
-    if: inputs.mode == 'film' || inputs.mode == 'check'
+    # runs FIRST, in every mode (a no-op unless a voice build is asked for: mode film/check or retime=1). retime=1: this
+    # voice's timing.json (film.py retime: the cut, every shot, dissolve, counter, sound cue, the ending beats and the plate
+    # length) goes to every later job encrypted, and the retime report (numbers and shot ids only) is printed here.
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     outputs:
       total: ${{ steps.b.outputs.total }}
     steps:
-      - name: Inputs for the voice build
+      - id: need
+        name: Inputs for the voice build
         run: |
-          [ -n "${{ inputs.old_commit }}" ] && [ -n "${{ inputs.voice_run_id }}" ] && [ -n "${{ inputs.voice_label }}" ] || { echo "film/check need old_commit, voice_run_id and voice_label"; exit 1; }
+          set -euo pipefail
+          case "${{ inputs.retime }}" in 0|1) ;; *) echo "retime must be 0 or 1"; exit 1;; esac
+          go=0
+          if [ "${{ inputs.mode }}" = film ] || [ "${{ inputs.mode }}" = check ] || [ "${{ inputs.retime }}" = 1 ]; then go=1; fi
+          if [ "$go" = 1 ]; then
+            [ -n "${{ inputs.old_commit }}" ] && [ -n "${{ inputs.voice_run_id }}" ] && [ -n "${{ inputs.voice_label }}" ] || { echo "film/check/retime need old_commit, voice_run_id and voice_label"; exit 1; }
+          fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"; echo "voice build: $go (mode ${{ inputs.mode }}, retime ${{ inputs.retime }})"
       - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        if: steps.need.outputs.go == '1'
         env:
           DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
           REF: ${{ inputs.old_commit }}
           SP: ${{ inputs.old_path }}
+          REF2: ${{ inputs.private_commit }}
+          SP2: ${{ inputs.project_path }}
         run: |
           set -euo pipefail
           # actions/checkout logs "HEAD is now at <sha> <commit subject>": a private commit subject can carry script
-          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed
+          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed.
+          # private/ = the voice build + Alfred ending (old_commit); blend/ = the Blender folder (private_commit: film.py)
           K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
           export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
-          git init -q private
-          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
-          git -C private sparse-checkout set "$SP"
-          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
-          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
-          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
-          rm -f "$K"; rm -rf private/.git
-          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+          for pair in "private|$REF|$SP" "blend|$REF2|$SP2"; do
+            IFS='|' read -r D R P <<< "$pair"
+            git init -q "$D"
+            git -C "$D" remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+            git -C "$D" sparse-checkout set "$P"
+            ok=0; for n in 1 2 3; do if git -C "$D" fetch -q --depth 1 --filter=blob:none origin "$R" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+            [ "$ok" = 1 ] || { echo "private fetch of ${R:0:12} failed"; rm -f "$K"; exit 1; }
+            git -C "$D" -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+            rm -rf "$D/.git"
+            echo "private scripts at ${R:0:12}: $(find "$D/$P" -type f | wc -l) files ($D)"
+          done
+          rm -f "$K"
       - name: Runtime (static ffmpeg)
+        if: steps.need.outputs.go == '1'
         run: |
           set -euo pipefail
           curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
           python3 -m pip install --quiet --retries 4 numpy scipy pillow
       - name: Voice pack (decrypt)
+        if: steps.need.outputs.go == '1'
         env:
           GH_TOKEN: ${{ github.token }}
           VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
         run: |
           set -euo pipefail
-          gh run download "${{ inputs.voice_run_id }}" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-${{ inputs.voice_label }}-ENC" -D "$RUNNER_TEMP/vpack"
+          ok=0; for n in 1 2 3; do if gh run download "${{ inputs.voice_run_id }}" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-${{ inputs.voice_label }}-ENC" -D "$RUNNER_TEMP/vpack"; then ok=1; break; fi; rm -rf "$RUNNER_TEMP/vpack"; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "voice pack download failed 3 times"; exit 1; }
           mkdir -p "$RUNNER_TEMP/voice"
           openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/vpack/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/voice"
       - id: b
-        name: Build the old film on the voice (timeline, captions, mix plan, film.html)
+        name: Build the old film on the voice (timeline, captions, mix plan, film.html), retime, report
+        if: steps.need.outputs.go == '1'
+        env:
+          PP: ${{ inputs.project_path }}
+          RT: ${{ inputs.retime }}
+          VRID: ${{ inputs.voice_run_id }}
+          VLAB: ${{ inputs.voice_label }}
         run: |
           set -euo pipefail
           cp -r "private/${{ inputs.old_path }}" film
@@ -373,17 +444,60 @@ jobs:
           echo "build_film.py ok ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed)"
           echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
           python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'))"
-          # bf-2: the Blender half's cut (timing.json in the private commit) must be the Alfred build's own cut, to the frame
-          python3 - <<PY
-          import json
-          t = json.load(open('assets/timeline.json'))
+          cd ..
+          F="blend/$PP/film.py"
+          if [ "$RT" = 1 ]; then
+            # this voice's timing.json (word onsets, the cut, the ending beats, the plate length); words stay in the file only
+            python3 "$F" retime film/assets/timeline.json "$RUNNER_TEMP/timing.json" "$VRID" "$VLAB"
+            TJ="$RUNNER_TEMP/timing.json"
+          else
+            TJ="blend/$PP/timing.json"
+          fi
+          # numbers and shot ids only (no script text): the shot table against the committed timing (the frames and the
+          # plate of the last good film were rendered to it), counters against their words, captions, ending beats, the fit
+          FILM_TIMING="$TJ" python3 "$F" report film/assets/timeline.json "blend/$PP/timing.json"
+          # bf-2: the Blender half's cut (timing.json) must be the Alfred build's own cut, to the frame
+          FILM_TIMING="$TJ" python3 - <<PY
+          import json, sys
+          sys.path.insert(0, "blend/$PP")
+          import film as F
+          t = json.load(open('film/assets/timeline.json'))
           ac = (t.get('choreo') or {}).get('p', {}).get('cut')
-          bc, bf = float('${{ needs.plan.outputs.cut }}'), int('${{ needs.plan.outputs.cutf }}')
-          print('CUT blender %.3f (frame %d), alfred build %s, total %s' % (bc, bf, ac, t['total']))
-          if ac is not None and round(float(ac) * 30) != bf:
-              raise SystemExit('CUT MISMATCH: timing.json cut frame %d != this voice build %d; re-run film.py retime' % (bf, round(float(ac) * 30)))
+          print('CUT blender %.3f (frame %d), alfred build %s, total %s' % (F.CUT_T, F.CUT_FRAME, ac, t['total']))
+          if ac is not None and round(float(ac) * 30) != F.CUT_FRAME:
+              raise SystemExit('CUT MISMATCH: timing.json cut frame %d != this voice build %d; dispatch with retime=1' % (F.CUT_FRAME, round(float(ac) * 30)))
           PY
+      - name: Ending plate check (plate = a run id; is that plate's foreman timed for THIS voice? fails early, before any render)
+        if: steps.need.outputs.go == '1' && inputs.plate != 'none' && inputs.plate != 'render' && inputs.plate != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          PL: ${{ inputs.plate }}
+        run: |
+          set -euo pipefail
+          ok=0; for n in 1 2 3; do if gh run download "$PL" -R "${{ github.repository }}" -p "plate-*-0-ENC" -D pchk; then ok=1; break; fi; rm -rf pchk; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "PLATE CHECK: plate chunk 0 of run $PL not downloadable"; exit 1; }
+          mkdir -p pin; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$(find pchk -name plate.enc | head -1)" | tar -x -C pin
+          J=$(find pin -name plate.json | head -1); [ -n "$J" ] || { echo "PLATE CHECK: no plate.json in run $PL"; exit 1; }
+          python3 - "$J" film/assets/timeline.json <<'PY'
+          import json, math, sys
+          pl = json.load(open(sys.argv[1])); tl = json.load(open(sys.argv[2]))
+          ch = tl.get("choreo") or {}
+          cut = float(ch["p"]["cut"]); need = int(math.ceil((float(tl["total"]) - cut - float(tl.get("loop", 0))) * 30 - 1e-6))
+          new, old = ch.get("ending") or {}, pl.get("ending_t") or {}
+          fr = lambda v: int(round(float(v) * 30))
+          rows = [(k, old.get(k), v, (fr(v) - fr(old[k])) if k in old else None) for k, v in new.items()]
+          for k, o, n, d in rows:
+              print("PLATE CHECK %-13s plate %s  this voice %.3f  %s frames" % (k, o, n, d))
+          print("PLATE CHECK plate frames %s, this ending needs %d" % (pl.get("frames"), need))
+          bad = [k for k, o, n, d in rows if d is None or abs(d) > 1] + (["length"] if int(pl.get("frames", 0)) < need else [])
+          if bad:
+              raise SystemExit("PLATE MISMATCH (%s): that plate's foreman is not timed to this voice; dispatch with plate=render" % ", ".join(bad))
+          print("PLATE CHECK ok: the plate fits this voice")
+          PY
+          rm -rf pchk pin
       - name: Encrypt the voice build for the next jobs (voice audio, timeline and captions never leave unencrypted)
+        if: steps.need.outputs.go == '1'
         env:
           VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
         run: |
@@ -391,17 +505,29 @@ jobs:
           mkdir -p "$RUNNER_TEMP/fenc"
           tar -cf - film | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/fenc/film.enc"
           rm -rf film
+          if [ "${{ inputs.retime }}" = 1 ]; then
+            mkdir -p "$RUNNER_TEMP/tenc"
+            openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/timing.json" -out "$RUNNER_TEMP/tenc/timing.enc"
+            sha256sum "$RUNNER_TEMP/timing.json" | cut -c1-16 | sed 's/^/timing.json sha256 /'
+          fi
           ls -la "$RUNNER_TEMP/fenc"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.need.outputs.go == '1'
         with:
           name: film-${{ inputs.label }}-ENC
           path: ${{ runner.temp }}/fenc/film.enc
           retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.need.outputs.go == '1' && inputs.retime == '1'
+        with:
+          name: timing-${{ inputs.label }}-ENC
+          path: ${{ runner.temp }}/tenc/timing.enc
+          retention-days: 7
 
   alfred:
     needs: [plan, voice, plate]
     # waits for the E01 plate (plate job; skipped when plate is none or a reused run id) so the pages render over it
-    if: ${{ !cancelled() && inputs.mode == 'film' && inputs.reuse_alfred_run == '' && needs.voice.result == 'success' }}
+    if: ${{ !cancelled() && inputs.mode == 'film' && inputs.reuse_alfred_run == '' && needs.voice.result == 'success' && needs.plan.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     strategy:
@@ -449,20 +575,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
           PL: ${{ inputs.plate }}
+          CUT: ${{ needs.plan.outputs.cut }}
+          E01N: ${{ needs.plan.outputs.e01n }}
         run: |
           set -euo pipefail
-          if [ "$PL" = none ] || [ -z "$PL" ]; then echo "plate: none asked"; exit 0; fi
+          if [ "$PL" = none ] || [ -z "$PL" ]; then echo "plate: none asked (the pages draw the stand-in set)"; exit 0; fi
           if [ "$PL" = render ]; then RID="${{ github.run_id }}"; PAT="plate-${{ inputs.label }}-*-ENC"; else RID="$PL"; PAT="plate-*-ENC"; fi
-          mkdir -p praw film/assets/plate
-          gh run download "$RID" -R "${{ github.repository }}" -p "$PAT" -D praw || { echo "plate: no plate artifacts in run $RID (the pages run without it)"; exit 0; }
+          # 10 Dec 2026: a plate that was asked for is REQUIRED. No silent fall-back to the stand-in set any more: three tries
+          # with backoff, then the job fails if any frame the ending shows is missing or the foreman is timed to another voice
+          NEED=$(python3 -c "import json,math;t=json.load(open('film/assets/timeline.json'));print(int(math.ceil((t['total']-float('$CUT')-float(t.get('loop',0)))*30-1e-6)))")
+          if [ "$PL" = render ]; then MIN="${E01N:-450}"; else MIN="$NEED"; fi
+          ok=0
+          for n in 1 2 3; do
+            rm -rf praw; mkdir -p praw
+            if gh run download "$RID" -R "${{ github.repository }}" -p "$PAT" -D praw && [ -n "$(find praw -name plate.enc | head -1)" ]; then ok=1; break; fi
+            echo "plate: download from run $RID failed (try $n of 3)"; sleep $((n * 30))
+          done
+          [ "$ok" = 1 ] || { echo "PLATE FAILED: no plate artifacts from run $RID after 3 tries"; exit 1; }
+          mkdir -p film/assets/plate
           k=0; for e in $(find praw -name "plate.enc" | sort); do mkdir -p "pin/$k"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$e" | tar -x -C "pin/$k"; k=$((k + 1)); done
           find pin -path "*/plate/p*.jpg" -exec mv -f {} film/assets/plate/ \;
           J=$(find pin -path "*/plate/plate.json" | head -1); [ -n "$J" ] && cp "$J" film/assets/plate/plate.json
           rm -rf praw pin
           N=$(ls film/assets/plate | grep -c '^p[0-9]*\.jpg$' || true)
-          echo "plate: $N of 450 frames from run $RID ($k chunks); first $(ls film/assets/plate | head -2 | tr '\n' ' ')"
-          ls -la film/assets/plate/p0000.jpg film/assets/plate/plate.json
-          python3 -c "import json;d=json.load(open('film/assets/plate/plate.json'));print('plate.json', {k:v for k,v in d.items() if k!='foreman_bbox'})"
+          echo "plate: $N frames from run $RID ($k chunks); this ending shows $NEED, required $MIN"
+          GAPS=$(python3 -c "import os;h=set(int(f[1:5]) for f in os.listdir('film/assets/plate') if f.startswith('p') and f.endswith('.jpg'));print(len([i for i in range($MIN) if i not in h]))")
+          [ "$N" -ge "$MIN" ] && [ "$GAPS" = 0 ] || { echo "PLATE FAILED: $N frames, $GAPS of p0000..p$(printf %04d $((MIN - 1))) missing"; exit 1; }
+          test -f film/assets/plate/plate.json || { echo "PLATE FAILED: no plate.json"; exit 1; }
+          python3 - film/assets/plate/plate.json film/assets/timeline.json <<'PY'
+          import json, sys
+          pl = json.load(open(sys.argv[1])); tl = json.load(open(sys.argv[2]))
+          print('plate.json', {k: v for k, v in pl.items() if k not in ('foreman_bbox', 'note')})
+          new, old = (tl.get('choreo') or {}).get('ending') or {}, pl.get('ending_t') or {}
+          fr = lambda v: int(round(float(v) * 30))
+          bad = [k for k in new if k not in old or abs(fr(new[k]) - fr(old[k])) > 1]
+          print('plate beats', old, 'this voice', new)
+          if bad:
+              raise SystemExit('PLATE MISMATCH (%s): the foreman is timed to another voice; dispatch with plate=render' % ', '.join(bad))
+          PY
       - name: Render the Alfred ending, segment ${{ matrix.item.seg }}
         env:
           CUT: ${{ needs.plan.outputs.cut }}
@@ -539,6 +689,19 @@ jobs:
           git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
           rm -f "$K"; rm -rf private/.git
           echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - name: Voice timing (retime=1, from this run's voice job; numbers only, encrypted between jobs)
+        if: inputs.retime == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          ok=0; for n in 1 2 3; do if gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "timing-${{ inputs.label }}-ENC" -D tenc; then ok=1; break; fi; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "timing-${{ inputs.label }}-ENC not downloadable"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"
+          rm -rf tenc
+          python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
       - name: Frames (this run or a reused one)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -618,6 +781,8 @@ jobs:
           P="private/$PP"
           mkdir -p result
           N=$(ls in/frames/f*.png | wc -l); echo "blender frames: $N"
+          # 10 Dec 2026: frames reused from a run on another timing show the wrong shot once a cut moves; fail before the mix
+          python3 "$P/film.py" frames-check in/frames in/timings || { echo "FRAMES CHECK failed: re-render (no reuse_frames_run) or fix base_frames_run"; exit 1; }
           # a draft renders below 1080: bring the Blender frames to 1080x1920 so overlays, the Alfred segments and the master match
           W0=$(python3 -c "from PIL import Image;import glob;print(Image.open(sorted(glob.glob('in/frames/f*.png'))[0]).size[0])")
           if [ "$W0" != 1080 ]; then
