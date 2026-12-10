@@ -448,6 +448,22 @@ jobs:
           echo "build_film.py ok ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed)"
           echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
           python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'))"
+          # the narration's silences, numbers only: every paragraph join (the read's own silence, what plays, what the picture
+          # added and why) and the longest silence in each half (audio-measured; Whisper word edges beside it)
+          python3 - <<'PY'
+          import json
+          g = json.load(open('assets/timeline.json')).get('gaps')
+          if not g:
+              print('== GAPS: none in this build (an older build_film.py)'); raise SystemExit(0)
+          print('== GAPS (%s)  join   read had  plays (audio)  word edges  added  rule / picture beat' % g['mode'])
+          for r in g['joins']:
+              print('  %-6s %8s %10s %12.3f %8s  %s%s' % (r['join'], '%.3f' % r['read_s'] if 'read_s' in r else '-', '%.3f' % r['silence_s'] if 'silence_s' in r else '-',
+                    r['word_gap_s'], '%.3f' % r['added_s'] if 'added_s' in r else '-', r.get('rule', ''), ('; PICTURE +%.3f s: %s' % (r['picture_s'], r['picture'])) if 'picture' in r else ''))
+          for k, r in g['inner'].items():
+              print('  inside %s: longest silence %s s (audio), %.3f s (word edges, after word %s)' % (k, '%.3f' % r['silence_s'] if 'silence_s' in r else '-', r['word_gap_s'], r['after_word']))
+          print('== LONGEST SILENCE  story half (P1-P4): %.3f s audio, %.3f s word edges   ending (P4-P5 on): %.3f s audio, %.3f s word edges' % (
+                g['story_max_silence_s'], g['story_max_word_gap_s'], g['ending_max_silence_s'], g['ending_max_word_gap_s']))
+          PY
           cd ..
           F="blend/$PP/film.py"
           if [ "$RT" = 1 ]; then
