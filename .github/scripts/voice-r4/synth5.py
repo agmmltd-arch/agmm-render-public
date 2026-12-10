@@ -146,7 +146,7 @@ def score_pass(r, script, mode):
     ws = r["private"]["medium.en"]["words"]; pw = para_words(ws, r["keys"], script)
     hook = wpm_of(pw.get("P1"), len(V.norm(script["P1"]))) if "P1" in pw else None
     r["hook_wpm"] = hook
-    if mode == "A": return (r.get("sim_ref") or 0) + (0.02 if hook and hook >= 185 else 0)
+    if mode == "A": return (r.get("sim_ref") or 0) * 10 - abs((r.get("span_wpm") or 0) - 182) / 10.0 + (0.2 if hook and hook >= 190 else 0)      # natural brisk read, not a slow one
     return (r.get("f0_spread_st") or 0) + (r.get("f0_range_st") or 0) / 10.0 + (0.3 if hook and hook >= 190 else 0)
 
 
@@ -159,7 +159,8 @@ def build_option(oid, segs_in, script, models, out, deliver, packs, run, req, ba
         if nc:
             p = os.path.join(str(out), "cap_%s_%d.wav" % (oid, j)); sf.write(p, a2, SR, subtype="FLOAT")
             pub, pv, _ = V.check("piece", p, " ".join(script[k] for k in keys), models)
-            if pub["whisper_pass"]: a, ws = a2, pv["medium.en"]["words"]; notes.append("piece %d: %d pause(s) over %.2f s shortened" % (j, nc, cap))
+            errs = sum(pub[mn]["word_errors"] for mn in models)
+            if pub["whisper_pass"] or errs <= (src or {}).get("errs", 0): a, ws = a2, pv["medium.en"]["words"]; notes.append("piece %d: %d pause(s) over %.2f s shortened (word errors %d, as before or fewer)" % (j, nc, cap, errs))
             else: notes.append("piece %d: shortening %d pause(s) cost a word, kept as performed" % (j, nc))
         if pieces:
             prev_a, prev_ws = pieces[-1][0], pieces[-1][2]
@@ -244,7 +245,8 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
 
     def piece(r):
         a, _ = sf.read(r["path"], dtype="float32")
-        return (a, list(r["keys"]), r["private"]["medium.en"]["words"], {"run": run, "pass": r["pass"], "cfg": r["cfg"], "seed": r["seed"], "take_base": r["pass"], "sim_ref": r.get("sim_ref")})
+        return (a, list(r["keys"]), r["private"]["medium.en"]["words"], {"run": run, "pass": r["pass"], "cfg": r["cfg"], "seed": r["seed"], "take_base": r["pass"], "sim_ref": r.get("sim_ref"),
+                                                                "errs": sum(r[mn]["word_errors"] for mn in ("small.en", "medium.en"))})
 
     def gb(_k):
         return req["gap_between_passes_s"]

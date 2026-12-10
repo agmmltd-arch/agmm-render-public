@@ -1,5 +1,5 @@
 name: agmm voice r5 assemble
-run-name: agmm voice r5 H30B re-assemble of run 48540183303 (paragraph cuts aligned on the words; A from its best near-miss pass, flagged)
+run-name: agmm voice r5 H30B re-assemble 2 of run 48540183303 (A picks a brisk near-miss pass; pauses over 0.45 s shortened when no word is lost)
 # H30B final voice, round 4 (10 Dec 2026). The owner picked round-3 option 4 (VoxCPM2, Apache-2.0, cloning the company's hash-locked Sam
 # reference) and asked for better delivery. This run: many takes of every paragraph and of natural paragraph groups read as one pass
 # (split on the measured silence), three delivery configs, then the SET of takes with the smallest paragraph-to-paragraph jumps.
