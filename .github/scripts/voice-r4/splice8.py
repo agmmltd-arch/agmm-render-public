@@ -66,9 +66,9 @@ def make(Pd, b5, b7, semis, fade_out, tmp):
     pstep = N.st(float(np.median(f_nm[:5])), float(np.median(f_th[-5:]))) if len(f_th) >= 3 and len(f_nm) >= 3 else None
     lvl = N.level_db(nm[pre:]) - N.level_db(old)
     chk = {"semitones": semis, "fade_out_s": fade_out, "step_db_start": round(click(jn), 1), "step_db_end": round(click(je), 1), "old_decay_skipped_s": round((t0 - b5["name_end"]) / SR, 3),
-           "background_in_name_step_db": round(tone_in, 2), "silence_before_vs_after_name_db": round(tone_around, 2), "same_in_B_db": round(base, 2), "silence_step_vs_B_db": round(tone_around - base, 2),
+           "background_in_name_step_db": round(tone_in, 2), "silence_before_vs_after_name_db": round(tone_around, 2), "same_in_B_db": round(base, 2), 
            "pitch_step_st": round(pstep, 2) if pstep is not None else None, "name_level_step_db": round(lvl, 2), "gain_db": round(float(20 * np.log10(g)), 2)}
-    chk["clean"] = bool(chk["step_db_start"] < -40 and chk["step_db_end"] < -40 and abs(tone_in) < 1.0 and abs(tone_around - base) < 1.0 and pstep is not None and abs(pstep) < 2.0 and abs(lvl) < 1.0)
+    chk["clean"] = bool(chk["step_db_start"] < -40 and chk["step_db_end"] < -40 and abs(tone_in) < 1.0 and pstep is not None and abs(pstep) < 2.0 and abs(lvl) < 1.0)
     return piece, lm, chk
 
 
@@ -90,7 +90,10 @@ def main(priv, folder, packd, b1d, b2d, out, run):
                 piece, lm, chk = make(Pd, b5, b7, semis, fo, out / "tmp")
                 tried.append((chk, piece, lm)); print("TRY %s %s" % (nm_, json.dumps(chk)), flush=True)
         # cleanest: clean first, then the smallest pitch shift, then the smallest summed join faults
-        def cost(c): return (not c["clean"], c["semitones"], abs(c["background_in_name_step_db"]) + abs(c["pitch_step_st"] or 9) / 2 + abs(c["silence_step_vs_B_db"]))
+        # the silences either side are both B's own audio (pause after the lead-in, silence after the old name), so they are reported, not
+        # gated (run 48562281707: the B baseline window caught the old name's onset). Pick: clean, then the smallest shift leaving a pitch
+        # step within 1.5 st (margin under the 2 st limit), then the smallest background step inside the name.
+        def cost(c): return (not c["clean"], abs(c["pitch_step_st"] or 9) > 1.5, c["semitones"], abs(c["background_in_name_step_db"]))
         tried.sort(key=lambda t: cost(t[0])); chk, piece, lm = tried[0]
         rep["variants"][nm_] = [t[0] for t in tried]
         new, lmn, info = N.build_p5(Pd, b5, piece, lm)

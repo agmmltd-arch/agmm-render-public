@@ -1,5 +1,5 @@
 name: agmm voice r8 splice
-run-name: agmm voice r8 H30B read B, backup name4, P7's own name spliced into the denoised B1 / B2 (assembly only, private d9909eb2)
+run-name: agmm voice r8b H30B read B, backup name4 (pick fixed), P7's own name spliced into the denoised B1 / B2 (assembly only, private d9909eb2)
 # H30B final voice, round 8 (10 Dec 2026). Backup for the P5 name: P7's own spoken name spliced after B's lead-in word in the round-6 denoised
 # audio, joins measured (sample steps, background, silences, pitch step, level), a small Rubber Band pitch shift tried. No synthesis.
 # Script text, transcripts and audio never reach this log or a plain artifact.
