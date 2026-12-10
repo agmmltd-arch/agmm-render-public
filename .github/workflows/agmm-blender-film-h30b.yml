@@ -439,7 +439,11 @@ jobs:
           cd film
           # the build log holds script text: keep it off the public log (only its exit status and line count)
           if ! python3 build_film.py --voice "$RUNNER_TEMP/voice" --pick "" > "$RUNNER_TEMP/build_film.log" 2>&1; then
-            echo "build_film.py failed ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed: script text)"; exit 1
+            echo "build_film.py failed ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed: script text)"
+            # code locations and the exception's class only (never its message or a source line: they can carry script words)
+            grep -E '^  File "[^"]*", line [0-9]+, in [A-Za-z_<>0-9]+$' "$RUNNER_TEMP/build_film.log" | sed -E 's#.*/([^/"]+)", line#\1 line#' | tail -6 || true
+            grep -oE '^[A-Za-z_.]*(Error|Exception|Exit|Interrupt)\b' "$RUNNER_TEMP/build_film.log" | tail -1 || true
+            exit 1
           fi
           echo "build_film.py ok ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed)"
           echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
