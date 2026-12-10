@@ -369,9 +369,9 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
 
     # ---- the chosen takes: designed pauses into their windows, per-paragraph loudness, fades, re-checked by both Whisper models ----
     final = {}
-    for k in KEYS:
-        if k not in sel: continue
-        r, m = sel[k]; a, _ = sf.read(r["path"], dtype="float32"); ws = r["private"]["medium.en"]["words"]; edits = []
+
+    def finalize(k, r):
+        a, _ = sf.read(r["path"], dtype="float32"); ws = r["private"]["medium.en"]["words"]; edits = []
         lo, hi = DP.get(k, DP["all"])
         for w in ell_words(script[k]):
             a2, g0, g1 = set_gap(a, ws, w, lo, hi)
@@ -382,14 +382,37 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
                     a, ws = a2, pv["medium.en"]["words"]; edits.append({"word_idx": ell_words(script[k]).index(w), "from_s": g0, "to_s": g1})
                 else:
                     edits.append({"word_idx": ell_words(script[k]).index(w), "from_s": g0, "to_s": None, "rejected": "words"})
-        x, L0, L1, pk = S.lufs_match(a, req["para_lufs"], -1.5)
-        x = fade(x)
-        p = os.path.join(str(out), "final_%s.wav" % k); sf.write(p, x, SR, subtype="FLOAT")
-        pub, pv, segs = V.check(k, p, script[k], models)
+        for mode in ("limited+fades", "gain only"):      # the loudness step and the fades must not cost a word; else plain gain, no fades
+            if mode == "limited+fades":
+                x, L0, L1, pk = S.lufs_match(a, req["para_lufs"], -1.5); x = fade(x)
+            else:
+                import pyloudnorm as pyln
+                L0 = round(pyln.Meter(SR).integrated_loudness(a.astype(np.float64)), 2); g = 10 ** ((req["para_lufs"] - L0) / 20.0)
+                g = min(g, 0.89 / max(1e-6, float(np.abs(a).max()))); x = (a * g).astype(np.float32); L1 = lufs(x); pk = round(20 * np.log10(float(np.abs(x).max()) + 1e-9), 2)
+            p = os.path.join(str(out), "final_%s.wav" % k); sf.write(p, x, SR, subtype="FLOAT")
+            pub, pv, segs = V.check(k, p, script[k], models)
+            if pub["whisper_pass"]: break
         mf = measure_take(k, x, pv["medium.en"]["words"], script[k])
-        final[k] = {"a": x, "words": pv["medium.en"]["words"], "segs": segs, "pv": pv, "pub": pub, "r": r, "edits": edits, "m": mf,
-                    "lufs_in": L0, "lufs_out": L1, "peak_db": pk}
-        print("FINAL %s take %d %s pass=%s wpm=%.1f dur=%.2f edits=%d" % (k, r["take"], r["cfg"], pub["whisper_pass"], mf["speech_wpm"], len(x) / SR, len(edits)), flush=True)
+        return {"a": x, "words": pv["medium.en"]["words"], "segs": segs, "pv": pv, "pub": pub, "r": r, "edits": edits, "m": mf,
+                "lufs_in": L0, "lufs_out": L1, "peak_db": pk, "level_mode": mode}
+
+    for ki, k in enumerate(KEYS):
+        if k not in sel: continue
+        # the set's pick first; if its final check fails, the other candidates in order of cost against the chosen neighbours
+        def local(x):
+            c = unary(k, *x)
+            if ki > 0 and KEYS[ki - 1] in sel: c += pair(KEYS[ki - 1], sel[KEYS[ki - 1]], k, x)
+            if ki + 1 < len(KEYS) and KEYS[ki + 1] in sel: c += pair(k, x, KEYS[ki + 1], sel[KEYS[ki + 1]])
+            return c
+        order = [sel[k]] + sorted([x for x in cands[k] if x[0] is not sel[k][0]], key=local)
+        f = None
+        for rank, (r, m) in enumerate(order[:12]):
+            f = finalize(k, r); f["rank"] = rank
+            if f["pub"]["whisper_pass"]: break
+        if rank: sel[k] = order[rank]
+        final[k] = f
+        print("FINAL %s take %d %s pass=%s rank=%d level=%s wpm=%.1f dur=%.2f edits=%d" % (k, f["r"]["take"], f["r"]["cfg"], f["pub"]["whisper_pass"], f["rank"], f["level_mode"], f["m"]["speech_wpm"], len(f["a"]) / SR, len(f["edits"])), flush=True)
+    after_rows = [row_of(k, *sel[k]) for k in KEYS if k in sel]
 
     # ---- full narration: word-to-word gaps; a pair from ONE read keeps its own measured gap (clamped) ----
     GP = req["gaps_s"]; parts, tl, at, joins = [], {"words": [], "paragraphs": {}}, 0.0, []
@@ -475,7 +498,7 @@ def assemble_mode(priv, folder, shards_dir, old_dir, basep, out, run):
            "takes": {k: {c: sum(1 for r in allr if r["key"] == k and r["cfg"] == c) for c in ("a", "b", "c", "c2")} for k in KEYS},
            "before": {"rows": before_rows, "stats": stats(before_rows)}, "after_raw": {"rows": after_rows, "stats": stats(after_rows)},
            "after_final": {"rows": [dict(key=k, take=final[k]["r"]["take"], pass_=final[k]["pub"]["whisper_pass"], dur_s=round(len(final[k]["a"]) / SR, 3),
-                                         lufs_out=final[k]["lufs_out"], edits=final[k]["edits"], **{kk: final[k]["m"].get(kk) for kk in ("speech_wpm", "span_wpm", "f0_hz", "f0_spread_st", "designed_pauses_s", "max_other_pause_s", "rate_max_ratio", "spike", "falls_frac")})
+                                         lufs_out=final[k]["lufs_out"], edits=final[k]["edits"], rank=final[k]["rank"], level_mode=final[k]["level_mode"], **{kk: final[k]["m"].get(kk) for kk in ("speech_wpm", "span_wpm", "f0_hz", "f0_spread_st", "designed_pauses_s", "max_other_pause_s", "rate_max_ratio", "spike", "falls_frac")})
                                     for k in KEYS if k in final]},
            "full": full_rep, "sample": smp, "timeline": tl,
            "all_takes": [dict(key=r["key"], take=r["take"], cfg=r["cfg"], seed=r["seed"], part=r.get("part"), pass_=r["whisper_pass"], sim_ref=r.get("sim_ref"),
