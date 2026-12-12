@@ -895,6 +895,31 @@ jobs:
           # 2. the Alfred ending: join its segments, normalise to the same encode
           for f in $(ls in/aseg/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > alist.txt
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i alist.txt -an -vf "scale=1080:1920:flags=lanczos,fps=30" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred.mp4
+          # hand-off (lead 12 Dec): when the plate camera is not the end pose of S09B's calm push (film.handoff_mode),
+          # dissolve the last film.HANDOFF_XF Blender frames into plate frame 0 instead of a jump (a known fault until
+          # FLOOR's plate camera moves onto S09B's end pose)
+          XF=$(cd "$P" && python3 -c "import film as F, bfloor as B, numpy as np; pl=np.asarray(B.cam_plate()[0],float)-np.asarray(F.L.OFFICE_O,float); m=F.handoff_mode(tuple(pl)); print(F.HANDOFF_XF if m=='xfade' else 0)" 2>/dev/null || echo 8)
+          echo "hand-off dissolve frames: $XF" | tee -a result/master.txt
+          if [ "$XF" -gt 0 ]; then
+            ffmpeg -nostdin -y -loglevel error -i alfred.mp4 -frames:v 1 -update 1 hand0.png
+            python3 - "$XF" <<'PY2'
+          import sys, os
+          from PIL import Image
+          n = int(sys.argv[1]); c = int(os.environ["CUTF"])
+          b = Image.open("hand0.png").convert("RGB")
+          for k in range(n):
+              f = c - n + k
+              p = "ov/f%04d.png" % f
+              if not os.path.exists(p):
+                  continue
+              a = Image.open(p).convert("RGB")
+              if b.size != a.size:
+                  b = b.resize(a.size, Image.LANCZOS)
+              Image.blend(a, b, (k + 1) / (n + 1.0)).save(p)
+          print("HANDOFF dissolve: frames %d..%d blended into plate frame 0" % (c - n, c - 1))
+          PY2
+            ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
+          fi
           # the ending's last 'loop' seconds replay the opening for a seamless reel loop; swap them for this film's own first
           # frames (the overlaid ones: S01 with its captions) so the loop lands on the hook
           read KEEP LOOPF < <(python3 -c "import json;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-float('$CUT')-L, round(L*30)))")
