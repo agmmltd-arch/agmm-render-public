@@ -109,13 +109,13 @@ def main(priv, folder, packd, b1d, out, run):
         r, pv, _ = N.measure_p5(new, lmn, Pd, b5, b7, script, models, str(out / ("c-%s.wav" % nm_)), remb, bemb, gate)
         # joins of the new P5 into B's own P5 head and tail (sample steps at the snapped cuts)
         take = 80004000 + (1 if lim else 2)
-        label = "H19Br2Bn-%s" % run
+        label = "H19Br2%sn-%s" % (os.environ.get("READ", "B"), run)
         extra = {"candidate": "splice-P7-name", "variant": "splice", "seed": None, "sim_sam": r["sim_sam"], "denoise": word, "source_label": res["label"],
                  "denoised_like": rres["label"], "kind": "splice of P7's own name into the denoised B, joins: %s" % json.dumps(chk)}
         pk = N.write_pack(label, d, rtk, rres, new, take, script, models, out, extra)
         xs, edges, _ = N.pack_concat(pk)
         xl, L0, L1, pkdb = S.lufs_match(xs, -17.0, -1.5)
-        fn = "H19B-read-B-namefix"
+        fn = "H19B-read-%s-namefix" % os.environ.get("READ", "B")
         sf.write(deliver / (fn + ".wav"), xl, SR, subtype="PCM_16"); V.enc_mp3(xl, SR, deliver / (fn + ".mp3"))
         full_script = " ".join(script[k] for k in KEYS)
         fpub, fpv, _ = V.check("full", str(deliver / (fn + ".wav")), full_script, models)
@@ -127,7 +127,7 @@ def main(priv, folder, packd, b1d, out, run):
         if stop < len(clip):
             fo = int(0.06 * SR); clip[max(0, stop - fo):stop] *= np.linspace(1, 0, min(fo, stop)); clip[stop:] = 0
         clip[:int(0.02 * SR)] *= np.linspace(0, 1, int(0.02 * SR)); clip = np.pad(clip, (0, 4 * SR - len(clip)))
-        cn = "H19B-read-B-namefix-clip-4s"
+        cn = "H19B-read-%s-namefix-clip-4s" % os.environ.get("READ", "B")
         sf.write(deliver / (cn + ".wav"), clip, SR, subtype="PCM_16"); V.enc_mp3(clip, SR, deliver / (cn + ".mp3"))
         dd = {"strength": word, "label": label, "voice_run_id": run, "voice_label": label, "file": fn + ".mp3", "clip": cn + ".mp3", "join": chk, **info,
               "new_p5_s": round(len(new) / SR, 3), "old_p5_s": round(len(P["P5"]["a"]) / SR, 3), "full_s": round(len(xl) / SR, 3), "lufs_out": L1, "peak_dbfs": pkdb,

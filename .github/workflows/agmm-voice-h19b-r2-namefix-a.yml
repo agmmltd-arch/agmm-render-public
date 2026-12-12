@@ -1,0 +1,95 @@
+name: agmm voice h19b r2 namefix A
+run-name: agmm voice h19b r2, read A (H19Br1Am-48968721352) P7's own name spliced into P5 as on H30B name4 (assembly only, private 38ccbfac)
+# H19B read A: P7's own spoken name spliced into P5 after the lead-in word, in the denoised (moderate) audio, as the H30B name4 splice the
+# owner chose. No synthesis. Script text, transcripts and audio never reach this log or a plain artifact.
+on:
+  push:
+    branches: [adam/h19b-voice]
+    paths: ['.github/workflows/agmm-voice-h19b-r2-namefix-a.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-voice-h19b-r2-namefix-a
+  cancel-in-progress: false
+env:
+  PRIVATE_COMMIT: 38ccbfac72bec280e880869233c9ac04a8ae6c8a
+  FOLDER: hailmary/H19B/film-voice/voice-h19
+  SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
+  SRC_RUN: '48968721352'
+  SRC_LABEL: H19Br1A-48968721352
+  READ: A
+  DEN_RUN: '48968721352'
+jobs:
+  splice:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env: {PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1'}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 1, sparse-checkout: .github/scripts}
+      - name: Private checkout, quiet (no commit subject in this log)
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "$PRIVATE_COMMIT" "$GITHUB_WORKSPACE/private" "$FOLDER/script.json" "$FOLDER/request.json" "$SAMREF"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.11'}
+      - name: Runtime (DeepFilterNet 0.5.6 pinned, MIT/Apache-2.0, as round 6)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1 rubberband-cli
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.1.2 torchaudio==2.1.2 --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install "numpy<2" deepfilternet==0.5.6 soundfile librosa soxr pyloudnorm scipy faster-whisper webrtcvad-wheels
+          python -m pip install --no-deps resemblyzer==0.1.4
+          python -m pip install -U "av>=14" "numpy<2"
+          python -c "import df, torch, numpy, resemblyzer; print('df ok, torch', torch.__version__, 'numpy', numpy.__version__)"
+      - name: Fetch and decrypt read B's pack and the round-6 packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "$SRC_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-$SRC_LABEL-ENC" -D "$RUNNER_TEMP/benc"
+          mkdir -p "$RUNNER_TEMP/bpack"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/benc/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/bpack"
+          for o in B1; do gh run download "$DEN_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-H19Br1Am-$DEN_RUN-ENC" -D "$RUNNER_TEMP/denc$o"; mkdir -p "$RUNNER_TEMP/p$o"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/denc$o/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/p$o"; done
+      - name: Splice, measure, pack, check (ids and numbers only)
+        run: python .github/scripts/voice-h19/splice_h19.py private "$FOLDER" "$RUNNER_TEMP/bpack" "$RUNNER_TEMP/pB1" "$RUNNER_TEMP/asm" "${{ github.run_id }}"
+      - name: Encrypt the film packs (VOICEFREE_PASS)
+        if: always()
+        env: {VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}'}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          for o in An; do p="$RUNNER_TEMP/asm/packs/H19Br2$o-${{ github.run_id }}"; [ -f "$p/results.json" ] || { echo "no pack $o"; continue; }; mkdir -p "$RUNNER_TEMP/up/$o"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/$o/synth-pack.enc"; echo "pack $o: $(ls "$p" | wc -l) files"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: 'voicefree-chatterbox-H19Br2An-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/An/synth-pack.enc', retention-days: 30, if-no-files-found: error}
+      - name: Encrypt the deliverables to the operator's key
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/asm/deliver" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          cp -r "$RUNNER_TEMP/asm/packs" "$RUNNER_TEMP/asm/deliver/pack"
+          tar -C "$RUNNER_TEMP/asm/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: voice-h19b-r2-namefix-A-REKEY, path: '${{ runner.temp }}/rep', retention-days: 14, if-no-files-found: warn}
