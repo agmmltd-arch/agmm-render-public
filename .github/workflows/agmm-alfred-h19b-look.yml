@@ -14,6 +14,9 @@ on:
       label: { description: short label, required: true }
       stills_fps: { description: frames per second over the whole ending, required: false, default: '2' }
       handover_fps: { description: frames per second over the hand-over (cut .. x_enter + 0.6), required: false, default: '15' }
+      plate_run: { description: 'optional: a run of this repo whose artifact holds a rendered plate frame (FLOOR), used as the locked-off plate', required: false, default: '' }
+      plate_artifact: { description: artifact name in plate_run, required: false, default: '' }
+      plate_frame: { description: file in that artifact (the first plate frame), required: false, default: '' }
 permissions:
   contents: read
   actions: read
@@ -65,7 +68,16 @@ jobs:
           set -euo pipefail
           cp -r "private/${{ inputs.project_path }}" film
           cd film
+          if [ -n "${{ inputs.plate_run }}" ]; then
+            # FLOOR's plate is locked off from the cut: one rendered frame stands for all of it (scene.js reuses it), with the committed contract
+            GH_TOKEN="${{ github.token }}" gh run download "${{ inputs.plate_run }}" -R "${{ github.repository }}" -n "${{ inputs.plate_artifact }}" -D "$RUNNER_TEMP/plate_art"
+            mkdir -p assets/plate
+            python3 -c "from PIL import Image; import sys; Image.open(sys.argv[1]).convert('RGB').resize((1080, 1920), Image.LANCZOS).save('assets/plate/p0000.jpg', quality=92)" "$RUNNER_TEMP/plate_art/${{ inputs.plate_frame }}"
+            cp plate-floor.json assets/plate/plate.json
+            ls -la assets/plate
+          fi
           python3 choreo.py assets/timeline.json > /dev/null
+          python3 -c "import json; print('plate source', json.load(open('assets/timeline.json'))['choreo']['p']['scene']['source'])"
           python3 - <<'PY'
           import json
           t = json.load(open('assets/timeline.json')); c = t['choreo']['t']; p = t['choreo']['p']
