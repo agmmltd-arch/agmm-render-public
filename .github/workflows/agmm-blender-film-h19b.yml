@@ -39,6 +39,7 @@ on:
       plate: { description: 'film: the ending background plate E01 (bfloor.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate). Default none until the lead switches it on', required: false, default: 'none' }
       plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames, or timing e01_frames)', required: false, default: '15' }
       retime: { description: '1 = every timing follows THIS voice pack (film.py retime in the voice job: shots, dissolves, counters, sound cues, the ending beats and the plate length); 0 = the committed timing.json', required: false, default: '0' }
+      fastbuild: { description: '1 = fast job setup + balanced chunks (render/plate jobs: unpacked-Blender cache, apt only when a library is missing, numeric frame lists interleaved over the chunks); 0 = the old path exactly. Pixels are the same either way', required: false, default: '1' }
 permissions:
   contents: read
   actions: read
@@ -177,7 +178,16 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"
           rm -rf tenc
           python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
+      # fastbuild=1 (14 Dec 2026): the UNPACKED Blender is cached (restoring it is faster than unpacking the .tar.xz, which
+      # only happens once, sha256-checked as before, when the unpacked cache is made); apt runs only if a library is missing
       - uses: actions/cache@v4
+        id: blx
+        if: inputs.fastbuild == '1'
+        with:
+          path: ~/blender-x
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v1
+      - uses: actions/cache@v4
+        if: inputs.fastbuild != '1' || steps.blx.outputs.cache-hit != 'true'
         with:
           path: ~/blender-dl
           key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
@@ -186,14 +196,34 @@ jobs:
           path: ~/film-assets
           key: h19b-blender-film-assets-${{ needs.plan.outputs.akey }}
       - name: Blender (download once, sha256 check, unpack)
+        env:
+          FAST: ${{ inputs.fastbuild }}
         run: |
           set -euo pipefail
-          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
-          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
-          echo "$BLSHA  $T" | sha256sum -c -
-          tar -xJf "$T" -C "$RUNNER_TEMP"
-          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
-          for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+          t0=$(date +%s)
+          BX=~/blender-x/blender-$BLV-linux-x64/blender
+          if [ "$FAST" = 1 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
+            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA)"
+          else
+            mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+            [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+            echo "$BLSHA  $T" | sha256sum -c -
+            if [ "$FAST" = 1 ]; then
+              rm -rf ~/blender-x; mkdir -p ~/blender-x; tar -xJf "$T" -C ~/blender-x; echo "$BLSHA" > ~/blender-x/TARBALL_SHA256
+              echo "BL=$BX" >> "$GITHUB_ENV"
+            else
+              tar -xJf "$T" -C "$RUNNER_TEMP"
+              echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+            fi
+          fi
+          t1=$(date +%s)
+          PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
+          if [ "$FAST" = 1 ] && [ "$(dpkg-query -W -f='${db:Status-Status}\n' $PK 2>/dev/null | grep -cx installed)" = 9 ]; then
+            echo "apt: all 9 libraries already installed, skipped"
+          else
+            for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+          fi
+          echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
           nproc; free -g
       - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
         env:
@@ -222,13 +252,41 @@ jobs:
           TL: ${{ inputs.tlimit }}
           MODE: ${{ inputs.mode }}
           CUTF: ${{ needs.plan.outputs.cutf }}
+          FAST: ${{ inputs.fastbuild }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
           if [ "$MODE" = film ] && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-$((CUTF - 1))"; fi
+          CH="$CI_/$CN"
+          if [ "$FAST" = 1 ] && echo "$FR" | grep -qE '^[0-9][0-9,-]*$'; then
+            # fastbuild: a numeric frame list is dealt out over the chunks (frame k of the list -> chunk k mod n) instead of n
+            # contiguous slices, so every chunk gets the same share of every shot and of the two-render dissolve frames and
+            # the chunks finish together. Same frames, same render.py, same pixels (every frame is a pure function of t)
+            FR=$(python3 - "$FR" "$CI_" "$CN" <<'PY'
+          import sys
+          spec, ci, cn = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          out = []
+          for part in spec.split(","):
+              part = part.strip()
+              if not part:
+                  continue
+              if "-" in part:
+                  a, b = part.split("-")
+                  out += list(range(int(a), int(b) + 1))
+              else:
+                  out.append(int(part))
+          seen = set()
+          fr = [f for f in out if not (f in seen or seen.add(f))]
+          print(",".join(str(f) for f in fr[ci::cn]))
+          PY
+          )
+            CH="0/1"
+            echo "chunk $CI_/$CN (interleaved): $(echo "$FR" | tr ',' '\n' | grep -c .) frames, first ${FR:0:60}"
+          fi
           "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- \
-            --frames "$FR" --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir out/frames \
+            --frames "$FR" --chunk "$CH" --res "$RES" --samples "$SAMP" --outdir out/frames \
             --json "out/render-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
+            | tee out/raw-$CI_.log \
             | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-$CI_.log | tail -150
           ls out/frames | head -40
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -282,7 +340,16 @@ jobs:
           openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"
           rm -rf tenc
           python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
+      # fastbuild=1 (14 Dec 2026): the UNPACKED Blender is cached (restoring it is faster than unpacking the .tar.xz, which
+      # only happens once, sha256-checked as before, when the unpacked cache is made); apt runs only if a library is missing
       - uses: actions/cache@v4
+        id: blx
+        if: inputs.fastbuild == '1'
+        with:
+          path: ~/blender-x
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v1
+      - uses: actions/cache@v4
+        if: inputs.fastbuild != '1' || steps.blx.outputs.cache-hit != 'true'
         with:
           path: ~/blender-dl
           key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
@@ -291,14 +358,34 @@ jobs:
           path: ~/film-assets
           key: h19b-blender-film-assets-${{ needs.plan.outputs.akey }}
       - name: Blender (download once, sha256 check, unpack)
+        env:
+          FAST: ${{ inputs.fastbuild }}
         run: |
           set -euo pipefail
-          mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
-          [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
-          echo "$BLSHA  $T" | sha256sum -c -
-          tar -xJf "$T" -C "$RUNNER_TEMP"
-          echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
-          for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6 >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+          t0=$(date +%s)
+          BX=~/blender-x/blender-$BLV-linux-x64/blender
+          if [ "$FAST" = 1 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
+            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA)"
+          else
+            mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+            [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+            echo "$BLSHA  $T" | sha256sum -c -
+            if [ "$FAST" = 1 ]; then
+              rm -rf ~/blender-x; mkdir -p ~/blender-x; tar -xJf "$T" -C ~/blender-x; echo "$BLSHA" > ~/blender-x/TARBALL_SHA256
+              echo "BL=$BX" >> "$GITHUB_ENV"
+            else
+              tar -xJf "$T" -C "$RUNNER_TEMP"
+              echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+            fi
+          fi
+          t1=$(date +%s)
+          PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
+          if [ "$FAST" = 1 ] && [ "$(dpkg-query -W -f='${db:Status-Status}\n' $PK 2>/dev/null | grep -cx installed)" = 9 ]; then
+            echo "apt: all 9 libraries already installed, skipped"
+          else
+            for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+          fi
+          echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
           python3 -m pip install --quiet pillow
           nproc; free -g
       - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
@@ -326,11 +413,19 @@ jobs:
           TL: ${{ inputs.tlimit }}
           CUTF: ${{ needs.plan.outputs.cutf }}
           E01N: ${{ needs.plan.outputs.e01n }}
+          FAST: ${{ inputs.fastbuild }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
+          FR=E01; CH="$CI_/$CN"
+          if [ "$FAST" = 1 ]; then
+            # fastbuild: E01 = film frames CUTF .. CUTF + E01N - 1 (film.cut_frames("E01")), dealt out over the chunks
+            FR=$(python3 -c "import sys; c, n, i, k = map(int, sys.argv[1:]); print(','.join(str(f) for f in list(range(c, c + n))[i::k]))" "$CUTF" "$E01N" "$CI_" "$CN")
+            CH="0/1"
+            echo "plate chunk $CI_/$CN (interleaved): $(echo "$FR" | tr ',' '\n' | grep -c .) frames"
+          fi
           "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- \
-            --frames E01 --chunk "$CI_/$CN" --res "$RES" --samples "$SAMP" --outdir out/frames \
+            --frames "$FR" --chunk "$CH" --res "$RES" --samples "$SAMP" --outdir out/frames \
             --json "out/render-plate-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
             | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-plate-$CI_.log | tail -80
           # plate index i = film frame CUTF + i, as JPG (the pages scale it to 1080x1920)
