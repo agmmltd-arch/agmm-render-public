@@ -642,6 +642,9 @@ jobs:
           print('CUT blender %.3f (frame %d), alfred build %s, total %s' % (F.CUT_T, F.CUT_FRAME, ac, t['total']))
           if ac is not None and round(float(ac) * 30) != F.CUT_FRAME:
               raise SystemExit('CUT MISMATCH: timing.json cut frame %d != this voice build %d; dispatch with retime=1' % (F.CUT_FRAME, round(float(ac) * 30)))
+          if ac is not None and hasattr(F, 'picture_plan'):
+              pp = F.picture_plan(float(t['total']), F.CUT_FRAME, float(ac), float(t.get('loop', 0)))
+              print('PICTURE PLAN (assemble): blender %(blender)d + alfred %(alfred)d + held last Alfred frame %(hold)d = %(total)d frames = audio %(audio_s).3f s x 30 rounded up; no frame from the opening after the cut' % pp)
           PY
       - name: Ending plate check (plate = a run id; is that plate's foreman timed for THIS voice? fails early, before any render)
         if: steps.need.outputs.go == '1' && inputs.plate != 'none' && inputs.plate != 'render' && inputs.plate != ''
@@ -1089,15 +1092,41 @@ jobs:
           PY2
             ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
           fi
-          # the ending's last 'loop' seconds replay the opening for a seamless reel loop; swap them for this film's own first
-          # frames (the overlaid ones: S01 with its captions) so the loop lands on the hook
-          read KEEP LOOPF < <(python3 -c "import json;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-float('$CUT')-L, round(L*30)))")
-          echo "alfred keep $KEEP s, loop tail $LOOPF frames"
+          # 15 Dec 2026 (lead, draft 4b): the film ENDS ON ALFRED. Until now the voice build's last 'loop' seconds (0.5 s)
+          # were filled with this film's own first frames (S01 with "In 1945" and the 0 FLOORS counter) for a reel loop, so
+          # the last 15 frames jumped back to the opening. Now the Alfred ending runs to total - cut - loop as before and its
+          # LAST frame (caption + agmm.co.uk card) is held to the end of the audio. Never wrap. Plan: film.picture_plan.
+          read KEEP NEEDF < <(python3 -c "import json,math;t=json.load(open('film/assets/timeline.json'));L=float(t.get('loop',0));print('%.4f %d'%(t['total']-float('$CUT')-L, int(math.ceil(float(t['total'])*30-1e-6))))")
           ffmpeg -nostdin -y -loglevel error -i alfred.mp4 -t "$KEEP" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred_cut.mp4
-          ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$LOOPF" -vf "scale=1080:1920:flags=lanczos" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv loop.mp4
-          printf "file '%s'\nfile '%s'\nfile '%s'\n" "$PWD/blender.mp4" "$PWD/alfred_cut.mp4" "$PWD/loop.mp4" > list.txt
+          AF=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 alfred_cut.mp4)
+          HOLDF=$((NEEDF - CUTF - AF))
+          echo "PICTURE PLAN: blender $CUTF + alfred $AF (keep $KEEP s) + hold of the last Alfred frame $HOLDF = $NEEDF frames (audio total x 30, rounded up)" | tee result/picture_plan.txt
+          [ "$HOLDF" -ge 0 ] || { echo "PICTURE PLAN FAILED: the Alfred ending ($AF frames) runs past the audio ($NEEDF - $CUTF)"; exit 1; }
+          ffmpeg -nostdin -y -loglevel error -sseof -0.5 -i alfred_cut.mp4 -update 1 -q:v 1 hold.png
+          printf "file '%s'\nfile '%s'\n" "$PWD/blender.mp4" "$PWD/alfred_cut.mp4" > list.txt
+          if [ "$HOLDF" -gt 0 ]; then
+            ffmpeg -nostdin -y -loglevel error -loop 1 -framerate 30 -i hold.png -frames:v "$HOLDF" -vf "scale=1080:1920:flags=lanczos" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv hold.mp4
+            printf "file '%s'\n" "$PWD/hold.mp4" >> list.txt
+          fi
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i list.txt -c copy picture.mp4
           ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 picture.mp4 | tee result/picture_frames.txt
+          [ "$(cat result/picture_frames.txt)" -eq "$NEEDF" ] || { echo "PICTURE CHECK FAILED: picture.mp4 has $(cat result/picture_frames.txt) frames, the audio needs $NEEDF"; exit 1; }
+          # frame-index map: every output frame's source; blender 0..CUTF-1, then alfred 0..AF-1, then the held last frame.
+          # Fails if any source index goes backwards (a wrap to the opening) or the count is not the audio length
+          python3 - "$CUTF" "$AF" "$HOLDF" "$NEEDF" <<'PYMAP'
+          import json, sys
+          c, a, h, n = (int(v) for v in sys.argv[1:5])
+          m = [("blender", i) for i in range(c)] + [("alfred", j) for j in range(a)] + [("alfred", a - 1)] * h
+          order = {"blender": 0, "alfred": 1}
+          for k in range(1, len(m)):
+              (s0, i0), (s1, i1) = m[k - 1], m[k]
+              if order[s1] < order[s0] or (s1 == s0 and i1 < i0):
+                  raise SystemExit("WRAP CHECK FAILED at output frame %d: %s %d after %s %d" % (k, s1, i1, s0, i0))
+          if len(m) != n:
+              raise SystemExit("WRAP CHECK FAILED: %d mapped frames, audio needs %d" % (len(m), n))
+          json.dump([list(x) for x in m], open("result/frame_map.json", "w"))
+          print("WRAP CHECK ok: %d frames, last source %s %d, no index goes back" % (len(m), m[-1][0], m[-1][1]))
+          PYMAP
           # 3. sound: CC0 effects stem for the Blender half, merged into the voice build's mix (voice, beds, Alfred cues)
           python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$PWD/sfx_stem.wav"
           python3 "$P/sound.py" merge film "$PWD/sfx_stem.wav" film/mix_blender.json
@@ -1112,6 +1141,27 @@ jobs:
           ffmpeg -nostdin -i result/FINAL.mp4 -af ebur128=peak=true -f null - 2>&1 | grep -E "I:|Peak:|LRA:" | tail -4 | tee -a result/master.txt
           ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,r_frame_rate,nb_frames -of json result/FINAL.mp4 > result/final_probe.json
           cat result/final_probe.json
+          # hard checks on the master (draft 4b): frame count = audio length, and the last frames are the held Alfred frame,
+          # not the opening (pixel test against the overlaid S01 frames 0..14 and against hold.png)
+          ADUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 m1.wav)
+          VN=$(ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 result/FINAL.mp4)
+          python3 -c "import math,sys;a=float('$ADUR');v=int('$VN');n=int('$NEEDF');print('LENGTH CHECK: FINAL %d frames (%.3f s), audio mix %.3f s, plan %d' % (v, v/30.0, a, n));sys.exit(0 if (v == n and abs(v/30.0 - a) < 1.0/30) else 'LENGTH CHECK FAILED: picture frames and audio length differ by a frame or more')"
+          mkdir -p tailf; ffmpeg -nostdin -y -loglevel error -sseof -1.0 -i result/FINAL.mp4 -fps_mode passthrough tailf/t%03d.png
+          python3 - <<'PYTAIL'
+          import glob
+          import numpy as np
+          from PIL import Image
+          S = (135, 240)
+          g = lambda p: np.asarray(Image.open(p).convert("L").resize(S, Image.BILINEAR), np.float32)
+          tail = sorted(glob.glob("tailf/t*.png"))
+          op = [g(p) for p in sorted(glob.glob("ov/f00[01]?.png"))[:15]]
+          hold = g("hold.png")
+          d_op = min(float(np.abs(g(t) - o).mean()) for t in tail for o in op)
+          d_hold = float(np.abs(g(tail[-1]) - hold).mean())
+          print("TAIL CHECK: last %d frames, closest to the opening %.2f /255, last frame vs held Alfred frame %.2f /255" % (len(tail), d_op, d_hold))
+          if d_op < 6.0 or d_hold > 4.0:
+              raise SystemExit("TAIL CHECK FAILED: the film's last second shows the opening or does not end on the held Alfred frame")
+          PYTAIL
           # 4. review: whole-film contact sheet (every 6th frame), stills of every shot, the sound reports
           mkdir -p allf; ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf "select=not(mod(n\,6))" -fps_mode passthrough -start_number 0 allf/x%05d.png
           python3 - <<'PY'
