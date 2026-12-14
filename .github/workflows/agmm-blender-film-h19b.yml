@@ -1067,7 +1067,7 @@ jobs:
           # hand-off (lead 12 Dec): when the plate camera is not the end pose of S09B's calm push (film.handoff_mode),
           # dissolve the last film.HANDOFF_XF Blender frames into plate frame 0 instead of a jump (a known fault until
           # FLOOR's plate camera moves onto S09B's end pose)
-          XF=$(cd "$P" && python3 -c "import film as F, bfloor as B, numpy as np; pl=np.asarray(B.cam_plate()[0],float)-np.asarray(F.L.OFFICE_O,float); m=F.handoff_mode(tuple(pl)); print(F.HANDOFF_XF if m=='xfade' else 0)" 2>/dev/null || echo 8)
+          XF=$(cd "$P" && python3 -c "import film as F, bfloor as B, numpy as np; pl=np.asarray(B.cam_plate()[0],float)-np.asarray(F.L.OFFICE_O,float); m=F.handoff_mode(tuple(pl)); print(F.HANDOFF_XF if m=='xfade' else 0)")
           echo "hand-off dissolve frames: $XF" | tee -a result/master.txt
           if [ "$XF" -gt 0 ]; then
             ffmpeg -nostdin -y -loglevel error -i alfred.mp4 -frames:v 1 -update 1 hand0.png
