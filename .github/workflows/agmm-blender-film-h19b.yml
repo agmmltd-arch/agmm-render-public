@@ -39,6 +39,7 @@ on:
       plate: { description: 'film: the ending background plate E01 (bfloor.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate). Default none until the lead switches it on', required: false, default: 'none' }
       plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames, or timing e01_frames)', required: false, default: '15' }
       retime: { description: '1 = every timing follows THIS voice pack (film.py retime in the voice job: shots, dissolves, counters, sound cues, the ending beats and the plate length); 0 = the committed timing.json', required: false, default: '0' }
+      sfx: { description: 'sound effects: earshot (Earshot @7a7f7c5c, pinned, runner only; sfx_earshot.py) | legacy (sound.py CC0 bed). mode=check with a label starting "sound-" runs the sound-only proof job', required: false, default: 'legacy' }
 permissions:
   contents: read
   actions: read
@@ -771,6 +772,23 @@ jobs:
           mkdir -p "$RUNNER_TEMP/inter" && (cd "$RUNNER_TEMP/inter" && unzip -q ../inter.zip)
           F=$(find "$RUNNER_TEMP/inter" -name "Inter-ExtraBold.ttf" | head -1); [ -z "$F" ] && F=$(find "$RUNNER_TEMP/inter" -iname "*ExtraBold*.ttf" | head -1)
           echo "FONT=$F" >> "$GITHUB_ENV"; echo "font: $F"
+      # ---- sfx switch (14 Dec 2026): Earshot effects (sfx=earshot) or the legacy CC0 bed; sound.py reads AGMM_SFX ----
+      - uses: actions/cache@v4
+        if: inputs.mode == 'film' && inputs.sfx == 'earshot'
+        with:
+          path: ~/earshot-venv
+          key: earshot-venv-ubuntu24-7a7f7c5c-${{ hashFiles(format('private/{0}/earshot_pin/requirements.lock', inputs.project_path)) }}
+      - name: Sound effects engine (sfx=earshot installs Earshot pinned, fails the run on any error; legacy = CC0 bed)
+        if: inputs.mode == 'film'
+        env:
+          SFX: ${{ inputs.sfx }}
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          case "$SFX" in earshot|legacy) ;; *) echo "sfx must be earshot or legacy, not '$SFX'"; exit 1;; esac
+          echo "AGMM_SFX=$SFX" >> "$GITHUB_ENV"; echo "AGMM_FILM_DIR=$PWD/film" >> "$GITHUB_ENV"
+          if [ "$SFX" = earshot ]; then bash "private/$PP/earshot_pin/install.sh" "$HOME/earshot-venv"; fi
+          echo "sound effects: $SFX"
       - name: Stills sheet
         if: inputs.mode == 'stills'
         env:
@@ -1046,3 +1064,133 @@ jobs:
           name: blender-film-${{ inputs.label }}-REKEY
           path: rep
           retention-days: 7
+
+  sound:
+    # SOUND-ONLY PROOF (14 Dec 2026; no Blender): mode=check with a label starting "sound-". Builds the Earshot stem (twice: the
+    # second must be byte-identical) and the legacy CC0 stem on THIS voice build's timing, merges both into the voice build's
+    # mix, masters them like assemble, and measures: onset error per event, loudness / true peak, spectrum sanity, speech-band
+    # masking per narrated word, and faster-whisper large-v3 + medium.en transcripts of the finished mixes (counts only in
+    # this log). The audio leaves ONLY encrypted to the operator's key (sound-<label>-SNDKEY); the numbers go in sound-<label>.
+    needs: voice
+    if: inputs.mode == 'check' && startsWith(inputs.label, 'sound-') && needs.voice.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.private_commit }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - name: Voice timing and the voice build (encrypted hand-off from the voice job)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.retime }}" = 1 ]; then
+            ok=0; for n in 1 2 3; do if gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "timing-${{ inputs.label }}-ENC" -D tenc; then ok=1; break; fi; sleep $((n * 20)); done
+            [ "$ok" = 1 ] || { echo "timing-${{ inputs.label }}-ENC not downloadable"; exit 1; }
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in tenc/timing.enc -out "private/$SP/timing.json"; rm -rf tenc
+          fi
+          ok=0; for n in 1 2 3; do if gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -n "film-${{ inputs.label }}-ENC" -D fenc; then ok=1; break; fi; sleep $((n * 20)); done
+          [ "$ok" = 1 ] || { echo "film-${{ inputs.label }}-ENC not downloadable"; exit 1; }
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in fenc/film.enc | tar -x; rm -rf fenc
+          test -f film/assets/timeline.json && test -f film/mix.json
+          python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'])"
+      - name: Runtime (static ffmpeg, numpy/scipy, faster-whisper 1.2.1)
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --quiet --retries 4 numpy scipy faster-whisper==1.2.1
+      - uses: actions/cache@v4
+        with:
+          path: ~/earshot-venv
+          key: earshot-venv-ubuntu24-7a7f7c5c-${{ hashFiles(format('private/{0}/earshot_pin/requirements.lock', inputs.project_path)) }}
+      - name: Earshot (pinned 7a7f7c5c, base install in a venv, hash-locked deps; fails the run on any error)
+        env:
+          SP: ${{ inputs.project_path }}
+        run: bash "private/$SP/earshot_pin/install.sh" "$HOME/earshot-venv"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: earshot-lock-${{ inputs.label }}
+          path: ${{ runner.temp }}/earshot-lock
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Stems (Earshot twice for determinism, legacy CC0), merges, masters, measurements
+        env:
+          SP: ${{ inputs.project_path }}
+          AGMM_FILM_DIR: ${{ github.workspace }}/film
+        run: |
+          set -euo pipefail
+          P="private/$SP"; O="$RUNNER_TEMP/snd"; mkdir -p "$O"
+          AGMM_SFX=earshot python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$O/es_stem.wav"   # (film dir: AGMM_FILM_DIR)
+          AGMM_SFX=earshot python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$O/es_stem_2.wav" > "$O/second_run.log" 2>&1 || { tail -5 "$O/second_run.log"; exit 1; }
+          A=$(python3 -c "import json;print(json.load(open('$O/es_stem.wav.json'))['sha256_f32'])"); B=$(python3 -c "import json;print(json.load(open('$O/es_stem_2.wav.json'))['sha256_f32'])")
+          echo "DETERMINISM: run 1 $A, run 2 $B -> $([ "$A" = "$B" ] && echo IDENTICAL || echo DIFFERENT)"
+          [ "$A" = "$B" ] || { echo "EARSHOT NOT DETERMINISTIC"; exit 1; }
+          AGMM_SFX=legacy python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$O/legacy_stem.wav" > "$O/legacy.log" 2>&1 || { tail -5 "$O/legacy.log"; exit 1; }
+          grep -E "^(STEM|MISSING|clip )" "$O/legacy.log" || true
+          python3 "$P/sfx_earshot.py" proof film "$O/es_stem.wav" "$O/legacy_stem.wav" "$O/bundle"
+      - name: Transcripts of the finished mixes (faster-whisper large-v3 + medium.en; counts only here)
+        env:
+          SP: ${{ inputs.project_path }}
+          HF_HUB_DISABLE_TELEMETRY: '1'
+        run: python3 "private/$SP/sfx_earshot.py" asr "$RUNNER_TEMP/snd/bundle"
+      - name: Encrypt for the operator (REKEY, as assemble) and keep the numbers
+        if: always()
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/snd"; mkdir -p pub rep
+          for f in "$O/bundle/proof.json" "$O/bundle/asr_public.json" "$O/es_stem.wav.json"; do [ -f "$f" ] && cp "$f" pub/; done
+          [ -d "$O/bundle" ] || { echo "no bundle"; exit 0; }
+          rm -rf "$O/bundle/work"/*.spec.json
+          cp "$O/es_stem.wav.json" "$O/bundle/" 2>/dev/null || true
+          tar -cf "$RUNNER_TEMP/snd_plain.tar" -C "$O/bundle" .
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out rep/key.enc
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -in "$RUNNER_TEMP/snd_plain.tar" -out rep/sound.tar.enc
+          rm -f "$RUNNER_TEMP/k.bin" "$RUNNER_TEMP/snd_plain.tar"; rm -rf "$O/bundle"
+          ls -la pub rep
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sound-${{ inputs.label }}
+          path: pub
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: sound-${{ inputs.label }}-SNDKEY
+          path: rep
+          if-no-files-found: ignore
+          retention-days: 14
