@@ -245,7 +245,7 @@ jobs:
             fi
           fi
           echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
-          nproc; free -g
+          nproc; free -g; grep -m1 "model name" /proc/cpuinfo
       - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
         env:
           PP: ${{ inputs.project_path }}
@@ -435,7 +435,7 @@ jobs:
           fi
           echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
           python3 -m pip install --quiet pillow
-          nproc; free -g
+          nproc; free -g; grep -m1 "model name" /proc/cpuinfo
       - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
         env:
           PP: ${{ inputs.project_path }}
