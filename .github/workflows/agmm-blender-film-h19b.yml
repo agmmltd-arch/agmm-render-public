@@ -179,13 +179,22 @@ jobs:
           rm -rf tenc
           python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
       # fastbuild=1 (14 Dec 2026): the UNPACKED Blender is cached (restoring it is faster than unpacking the .tar.xz, which
-      # only happens once, sha256-checked as before, when the unpacked cache is made); apt runs only if a library is missing
+      # only happens once, sha256-checked as before, when the unpacked cache is made); the 9 libraries apt adds are cached as
+      # .debs per runner image (apt-get update + install only when that cache is missing or fails)
+      - name: Runner image id (fastbuild cache key)
+        if: inputs.fastbuild == '1'
+        run: echo "IMGV=${ImageOS:-x}-${ImageVersion:-x}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         id: blx
         if: inputs.fastbuild == '1'
         with:
           path: ~/blender-x
           key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v1
+      - uses: actions/cache@v4
+        if: inputs.fastbuild == '1'
+        with:
+          path: ~/aptdebs
+          key: aptdebs-${{ env.IMGV }}-blender-libs-v1
       - uses: actions/cache@v4
         if: inputs.fastbuild != '1' || steps.blx.outputs.cache-hit != 'true'
         with:
@@ -218,10 +227,22 @@ jobs:
           fi
           t1=$(date +%s)
           PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
-          if [ "$FAST" = 1 ] && [ "$(dpkg-query -W -f='${db:Status-Status}\n' $PK 2>/dev/null | grep -cx installed)" = 9 ]; then
+          miss() { for p in $PK; do dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || echo "$p"; done; }
+          M=$(miss | tr '\n' ' ')
+          if [ "$FAST" = 1 ] && [ -z "${M// /}" ]; then
             echo "apt: all 9 libraries already installed, skipped"
+          elif [ "$FAST" = 1 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
+            echo "apt: $M installed from the cached .debs (this runner image's own apt download)"
           else
+            echo "apt: missing $M"
+            dpkg-query -W -f='${binary:Package}=${Version}\n' | sort > "$RUNNER_TEMP/dpkg0"
             for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+            if [ "$FAST" = 1 ] && [ -n "${M// /}" ]; then
+              # keep the .debs apt just installed for the next job on this runner image (actions/cache, key = image version)
+              rm -rf ~/aptdebs; mkdir -p ~/aptdebs
+              (cd ~/aptdebs && apt-get download $(dpkg-query -W -f='${binary:Package}=${Version}\n' | sort | comm -13 "$RUNNER_TEMP/dpkg0" -) >/dev/null 2>&1) || rm -rf ~/aptdebs
+              ls ~/aptdebs 2>/dev/null | sed 's/^/  cached /' || true
+            fi
           fi
           echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
           nproc; free -g
@@ -253,6 +274,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           CUTF: ${{ needs.plan.outputs.cutf }}
           FAST: ${{ inputs.fastbuild }}
+          LBL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
@@ -283,7 +305,12 @@ jobs:
             CH="0/1"
             echo "chunk $CI_/$CN (interleaved): $(echo "$FR" | tr ',' '\n' | grep -c .) frames, first ${FR:0:60}"
           fi
-          "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- \
+          RPY="private/$PP/render.py"
+          case "$LBL" in fb-p*)   # TEST BRANCH ONLY: persistent data on (render.py patched in memory)
+            export RPY_ABS="$PWD/$RPY"; RPY="$RUNNER_TEMP/wrap_persist.py"
+            printf '%s\n' 'import os' 'p = os.environ["RPY_ABS"]' 'src = open(p).read()' 'old = "sc.render.use_persistent_data = False"' 'assert src.count(old) == 1' 'src = src.replace(old, "sc.render.use_persistent_data = True")' 'print("TEST: persistent data ON", flush=True)' 'exec(compile(src, p, "exec"), {"__name__": "__main__", "__file__": p})' > "$RPY";;
+          esac
+          "$BL" -b --python-exit-code 1 --python "$RPY" -- \
             --frames "$FR" --chunk "$CH" --res "$RES" --samples "$SAMP" --outdir out/frames \
             --json "out/render-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
             | tee out/raw-$CI_.log \
@@ -341,13 +368,22 @@ jobs:
           rm -rf tenc
           python3 -c "import json;d=json.load(open('private/$SP/timing.json'));print('timing.json from voice', d['voice_label'], 'cut', d.get('cut'), 'total', d['total'], 'plate frames', d.get('e01_frames'))"
       # fastbuild=1 (14 Dec 2026): the UNPACKED Blender is cached (restoring it is faster than unpacking the .tar.xz, which
-      # only happens once, sha256-checked as before, when the unpacked cache is made); apt runs only if a library is missing
+      # only happens once, sha256-checked as before, when the unpacked cache is made); the 9 libraries apt adds are cached as
+      # .debs per runner image (apt-get update + install only when that cache is missing or fails)
+      - name: Runner image id (fastbuild cache key)
+        if: inputs.fastbuild == '1'
+        run: echo "IMGV=${ImageOS:-x}-${ImageVersion:-x}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         id: blx
         if: inputs.fastbuild == '1'
         with:
           path: ~/blender-x
           key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v1
+      - uses: actions/cache@v4
+        if: inputs.fastbuild == '1'
+        with:
+          path: ~/aptdebs
+          key: aptdebs-${{ env.IMGV }}-blender-libs-v1
       - uses: actions/cache@v4
         if: inputs.fastbuild != '1' || steps.blx.outputs.cache-hit != 'true'
         with:
@@ -380,10 +416,22 @@ jobs:
           fi
           t1=$(date +%s)
           PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
-          if [ "$FAST" = 1 ] && [ "$(dpkg-query -W -f='${db:Status-Status}\n' $PK 2>/dev/null | grep -cx installed)" = 9 ]; then
+          miss() { for p in $PK; do dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || echo "$p"; done; }
+          M=$(miss | tr '\n' ' ')
+          if [ "$FAST" = 1 ] && [ -z "${M// /}" ]; then
             echo "apt: all 9 libraries already installed, skipped"
+          elif [ "$FAST" = 1 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
+            echo "apt: $M installed from the cached .debs (this runner image's own apt download)"
           else
+            echo "apt: missing $M"
+            dpkg-query -W -f='${binary:Package}=${Version}\n' | sort > "$RUNNER_TEMP/dpkg0"
             for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+            if [ "$FAST" = 1 ] && [ -n "${M// /}" ]; then
+              # keep the .debs apt just installed for the next job on this runner image (actions/cache, key = image version)
+              rm -rf ~/aptdebs; mkdir -p ~/aptdebs
+              (cd ~/aptdebs && apt-get download $(dpkg-query -W -f='${binary:Package}=${Version}\n' | sort | comm -13 "$RUNNER_TEMP/dpkg0" -) >/dev/null 2>&1) || rm -rf ~/aptdebs
+              ls ~/aptdebs 2>/dev/null | sed 's/^/  cached /' || true
+            fi
           fi
           echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
           python3 -m pip install --quiet pillow
