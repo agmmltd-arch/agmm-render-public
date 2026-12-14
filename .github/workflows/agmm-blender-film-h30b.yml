@@ -207,9 +207,10 @@ jobs:
           set -euo pipefail
           t0=$(date +%s)
           BX=~/blender-x/blender-$BLV-linux-x64/blender
-          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
+          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f ! -path '*/__pycache__/*' -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
           if [ "$FAST" != 0 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
-            # every file name and size must be as when the cache was made from the checked tarball: else fail, never guess
+            # every file name and size (Python's own __pycache__ aside: Blender writes it on first use) must be as when the cache
+            # was made from the checked tarball: else fail, never guess
             [ "$(tree)" = "$(cat ~/blender-x/TREE_SHA256)" ] || { echo "BLENDER CACHE MISMATCH: the unpacked Blender differs from the tree made from tarball $BLSHA; dispatch with fastbuild=0"; exit 1; }
             echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA, tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
           else
@@ -397,9 +398,10 @@ jobs:
           set -euo pipefail
           t0=$(date +%s)
           BX=~/blender-x/blender-$BLV-linux-x64/blender
-          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
+          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f ! -path '*/__pycache__/*' -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
           if [ "$FAST" != 0 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
-            # every file name and size must be as when the cache was made from the checked tarball: else fail, never guess
+            # every file name and size (Python's own __pycache__ aside: Blender writes it on first use) must be as when the cache
+            # was made from the checked tarball: else fail, never guess
             [ "$(tree)" = "$(cat ~/blender-x/TREE_SHA256)" ] || { echo "BLENDER CACHE MISMATCH: the unpacked Blender differs from the tree made from tarball $BLSHA; dispatch with fastbuild=0"; exit 1; }
             echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA, tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
           else
