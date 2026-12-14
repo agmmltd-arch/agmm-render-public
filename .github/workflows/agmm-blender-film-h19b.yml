@@ -316,6 +316,29 @@ jobs:
             | tee out/raw-$CI_.log \
             | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-$CI_.log | tail -150
           ls out/frames | head -40
+          case "$LBL" in fb-o*)   # TEST BRANCH ONLY: the same frames again in the same order and in reverse, same runner
+            REV=$(echo "$FR" | tr ',' '\n' | tac | paste -sd, -)
+            for pass in same:$FR rev:$REV; do
+              nm=${pass%%:*}; fl=${pass#*:}; mkdir -p "out/frames_$nm"
+              "$BL" -b --python-exit-code 1 --python "$RPY" -- --frames "$fl" --chunk "$CH" --res "$RES" --samples "$SAMP" \
+                --outdir "out/frames_$nm" --json "out/order-$nm.json" --mblur "$MB" --tlimit "$TL" > "out/order-$nm.log" 2>&1 || echo "pass $nm exit $?"
+            done
+            python3 -m pip install --quiet pillow numpy
+            python3 - <<'PY'
+          import glob, os
+          import numpy as np
+          from PIL import Image
+          for nm in ("same", "rev"):
+              for p in sorted(glob.glob("out/frames/f*.png")):
+                  q = os.path.join("out/frames_" + nm, os.path.basename(p))
+                  if not os.path.exists(q):
+                      print("ORDER", nm, os.path.basename(p), "missing"); continue
+                  a = np.asarray(Image.open(p).convert("RGB"), np.int16); b = np.asarray(Image.open(q).convert("RGB"), np.int16)
+                  d = np.abs(a - b)
+                  print("ORDER %-4s %s max %d mean %.5f px %d" % (nm, os.path.basename(p), d.max(), d.mean(), int((d.max(2) > 0).sum())))
+          PY
+            ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
