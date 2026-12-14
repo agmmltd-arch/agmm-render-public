@@ -39,7 +39,7 @@ on:
       plate: { description: 'film: the ending background plate E01 (bfloor.py) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate). Default none until the lead switches it on', required: false, default: 'none' }
       plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames, or timing e01_frames)', required: false, default: '15' }
       retime: { description: '1 = every timing follows THIS voice pack (film.py retime in the voice job: shots, dissolves, counters, sound cues, the ending beats and the plate length); 0 = the committed timing.json', required: false, default: '0' }
-      fastbuild: { description: '1 = fast job setup + balanced chunks (render/plate jobs: unpacked-Blender cache, apt only when a library is missing, numeric frame lists interleaved over the chunks); 0 = the old path exactly. Pixels are the same either way', required: false, default: '1' }
+      fastbuild: { description: '1 = fast job setup (render/plate jobs: unpacked-Blender cache, apt libraries from cached .debs; Blender, render.py and every frame list unchanged); 2 = that + numeric frame lists dealt out over the chunks (balanced chunks; changes some pixels slightly, see the render step); 0 = the old path exactly', required: false, default: '1' }
 permissions:
   contents: read
   actions: read
@@ -182,21 +182,21 @@ jobs:
       # only happens once, sha256-checked as before, when the unpacked cache is made); the 9 libraries apt adds are cached as
       # .debs per runner image (apt-get update + install only when that cache is missing or fails)
       - name: Runner image id (fastbuild cache key)
-        if: inputs.fastbuild == '1'
+        if: inputs.fastbuild != '0'
         run: echo "IMGV=${ImageOS:-x}-${ImageVersion:-x}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         id: blx
-        if: inputs.fastbuild == '1'
+        if: inputs.fastbuild != '0'
         with:
           path: ~/blender-x
-          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v1
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v2
       - uses: actions/cache@v4
-        if: inputs.fastbuild == '1'
+        if: inputs.fastbuild != '0'
         with:
           path: ~/aptdebs
           key: aptdebs-${{ env.IMGV }}-blender-libs-v1
       - uses: actions/cache@v4
-        if: inputs.fastbuild != '1' || steps.blx.outputs.cache-hit != 'true'
+        if: inputs.fastbuild == '0' || steps.blx.outputs.cache-hit != 'true'
         with:
           path: ~/blender-dl
           key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
@@ -211,14 +211,18 @@ jobs:
           set -euo pipefail
           t0=$(date +%s)
           BX=~/blender-x/blender-$BLV-linux-x64/blender
-          if [ "$FAST" = 1 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
-            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA)"
+          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
+          if [ "$FAST" != 0 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
+            # every file name and size must be as when the cache was made from the checked tarball: else fail, never guess
+            [ "$(tree)" = "$(cat ~/blender-x/TREE_SHA256)" ] || { echo "BLENDER CACHE MISMATCH: the unpacked Blender differs from the tree made from tarball $BLSHA; dispatch with fastbuild=0"; exit 1; }
+            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA, tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
           else
             mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
             [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
             echo "$BLSHA  $T" | sha256sum -c -
-            if [ "$FAST" = 1 ]; then
+            if [ "$FAST" != 0 ]; then
               rm -rf ~/blender-x; mkdir -p ~/blender-x; tar -xJf "$T" -C ~/blender-x; echo "$BLSHA" > ~/blender-x/TARBALL_SHA256
+              tree > ~/blender-x/TREE_SHA256; echo "blender: unpacked cache made (tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
               echo "BL=$BX" >> "$GITHUB_ENV"
             else
               tar -xJf "$T" -C "$RUNNER_TEMP"
@@ -229,15 +233,15 @@ jobs:
           PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
           miss() { for p in $PK; do dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || echo "$p"; done; }
           M=$(miss | tr '\n' ' ')
-          if [ "$FAST" = 1 ] && [ -z "${M// /}" ]; then
+          if [ "$FAST" != 0 ] && [ -z "${M// /}" ]; then
             echo "apt: all 9 libraries already installed, skipped"
-          elif [ "$FAST" = 1 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
+          elif [ "$FAST" != 0 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
             echo "apt: $M installed from the cached .debs (this runner image's own apt download)"
           else
             echo "apt: missing $M"
             dpkg-query -W -f='${binary:Package}=${Version}\n' | sort > "$RUNNER_TEMP/dpkg0"
             for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
-            if [ "$FAST" = 1 ] && [ -n "${M// /}" ]; then
+            if [ "$FAST" != 0 ] && [ -n "${M// /}" ]; then
               # keep the .debs apt just installed for the next job on this runner image (actions/cache, key = image version)
               rm -rf ~/aptdebs; mkdir -p ~/aptdebs
               (cd ~/aptdebs && apt-get download $(dpkg-query -W -f='${binary:Package}=${Version}\n' | sort | comm -13 "$RUNNER_TEMP/dpkg0" -) >/dev/null 2>&1) || rm -rf ~/aptdebs
@@ -274,16 +278,18 @@ jobs:
           MODE: ${{ inputs.mode }}
           CUTF: ${{ needs.plan.outputs.cutf }}
           FAST: ${{ inputs.fastbuild }}
-          LBL: ${{ inputs.label }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
           if [ "$MODE" = film ] && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-$((CUTF - 1))"; fi
           CH="$CI_/$CN"
-          if [ "$FAST" = 1 ] && echo "$FR" | grep -qE '^[0-9][0-9,-]*$'; then
-            # fastbuild: a numeric frame list is dealt out over the chunks (frame k of the list -> chunk k mod n) instead of n
+          if [ "$FAST" = 2 ] && echo "$FR" | grep -qE '^[0-9][0-9,-]*$'; then
+            # fastbuild=2: a numeric frame list is dealt out over the chunks (frame k of the list -> chunk k mod n) instead of n
             # contiguous slices, so every chunk gets the same share of every shot and of the two-render dissolve frames and
-            # the chunks finish together. Same frames, same render.py, same pixels (every frame is a pure function of t)
+            # the chunks finish together. Same frames, same render.py. NOT the default: a test on one runner (14 Dec 2026, runs
+            # 49260312384 / 49260318846) showed the H19B frames are NOT yet pure functions of t (the same frames rendered in
+            # reverse order differ by up to 61/255 on some pixels), so a different chunk layout changes some pixels slightly,
+            # exactly as changing `chunks` already does on the old path
             FR=$(python3 - "$FR" "$CI_" "$CN" <<'PY'
           import sys
           spec, ci, cn = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -306,39 +312,11 @@ jobs:
             echo "chunk $CI_/$CN (interleaved): $(echo "$FR" | tr ',' '\n' | grep -c .) frames, first ${FR:0:60}"
           fi
           RPY="private/$PP/render.py"
-          case "$LBL" in fb-p*)   # TEST BRANCH ONLY: persistent data on (render.py patched in memory)
-            export RPY_ABS="$PWD/$RPY"; RPY="$RUNNER_TEMP/wrap_persist.py"
-            printf '%s\n' 'import os' 'p = os.environ["RPY_ABS"]' 'src = open(p).read()' 'old = "sc.render.use_persistent_data = False"' 'assert src.count(old) == 1' 'src = src.replace(old, "sc.render.use_persistent_data = True")' 'print("TEST: persistent data ON", flush=True)' 'exec(compile(src, p, "exec"), {"__name__": "__main__", "__file__": p})' > "$RPY";;
-          esac
           "$BL" -b --python-exit-code 1 --python "$RPY" -- \
             --frames "$FR" --chunk "$CH" --res "$RES" --samples "$SAMP" --outdir out/frames \
             --json "out/render-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
-            | tee out/raw-$CI_.log \
             | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-$CI_.log | tail -150
           ls out/frames | head -40
-          case "$LBL" in fb-o*)   # TEST BRANCH ONLY: the same frames again in the same order and in reverse, same runner
-            REV=$(echo "$FR" | tr ',' '\n' | tac | paste -sd, -)
-            for pass in same:$FR rev:$REV; do
-              nm=${pass%%:*}; fl=${pass#*:}; mkdir -p "out/frames_$nm"
-              "$BL" -b --python-exit-code 1 --python "$RPY" -- --frames "$fl" --chunk "$CH" --res "$RES" --samples "$SAMP" \
-                --outdir "out/frames_$nm" --json "out/order-$nm.json" --mblur "$MB" --tlimit "$TL" > "out/order-$nm.log" 2>&1 || echo "pass $nm exit $?"
-            done
-            python3 -m pip install --quiet pillow numpy
-            python3 - <<'PY'
-          import glob, os
-          import numpy as np
-          from PIL import Image
-          for nm in ("same", "rev"):
-              for p in sorted(glob.glob("out/frames/f*.png")):
-                  q = os.path.join("out/frames_" + nm, os.path.basename(p))
-                  if not os.path.exists(q):
-                      print("ORDER", nm, os.path.basename(p), "missing"); continue
-                  a = np.asarray(Image.open(p).convert("RGB"), np.int16); b = np.asarray(Image.open(q).convert("RGB"), np.int16)
-                  d = np.abs(a - b)
-                  print("ORDER %-4s %s max %d mean %.5f px %d" % (nm, os.path.basename(p), d.max(), d.mean(), int((d.max(2) > 0).sum())))
-          PY
-            ;;
-          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -394,21 +372,21 @@ jobs:
       # only happens once, sha256-checked as before, when the unpacked cache is made); the 9 libraries apt adds are cached as
       # .debs per runner image (apt-get update + install only when that cache is missing or fails)
       - name: Runner image id (fastbuild cache key)
-        if: inputs.fastbuild == '1'
+        if: inputs.fastbuild != '0'
         run: echo "IMGV=${ImageOS:-x}-${ImageVersion:-x}" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         id: blx
-        if: inputs.fastbuild == '1'
+        if: inputs.fastbuild != '0'
         with:
           path: ~/blender-x
-          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v1
+          key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v2
       - uses: actions/cache@v4
-        if: inputs.fastbuild == '1'
+        if: inputs.fastbuild != '0'
         with:
           path: ~/aptdebs
           key: aptdebs-${{ env.IMGV }}-blender-libs-v1
       - uses: actions/cache@v4
-        if: inputs.fastbuild != '1' || steps.blx.outputs.cache-hit != 'true'
+        if: inputs.fastbuild == '0' || steps.blx.outputs.cache-hit != 'true'
         with:
           path: ~/blender-dl
           key: blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}
@@ -423,14 +401,18 @@ jobs:
           set -euo pipefail
           t0=$(date +%s)
           BX=~/blender-x/blender-$BLV-linux-x64/blender
-          if [ "$FAST" = 1 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
-            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA)"
+          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
+          if [ "$FAST" != 0 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
+            # every file name and size must be as when the cache was made from the checked tarball: else fail, never guess
+            [ "$(tree)" = "$(cat ~/blender-x/TREE_SHA256)" ] || { echo "BLENDER CACHE MISMATCH: the unpacked Blender differs from the tree made from tarball $BLSHA; dispatch with fastbuild=0"; exit 1; }
+            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA, tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
           else
             mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
             [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
             echo "$BLSHA  $T" | sha256sum -c -
-            if [ "$FAST" = 1 ]; then
+            if [ "$FAST" != 0 ]; then
               rm -rf ~/blender-x; mkdir -p ~/blender-x; tar -xJf "$T" -C ~/blender-x; echo "$BLSHA" > ~/blender-x/TARBALL_SHA256
+              tree > ~/blender-x/TREE_SHA256; echo "blender: unpacked cache made (tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
               echo "BL=$BX" >> "$GITHUB_ENV"
             else
               tar -xJf "$T" -C "$RUNNER_TEMP"
@@ -441,15 +423,15 @@ jobs:
           PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
           miss() { for p in $PK; do dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || echo "$p"; done; }
           M=$(miss | tr '\n' ' ')
-          if [ "$FAST" = 1 ] && [ -z "${M// /}" ]; then
+          if [ "$FAST" != 0 ] && [ -z "${M// /}" ]; then
             echo "apt: all 9 libraries already installed, skipped"
-          elif [ "$FAST" = 1 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
+          elif [ "$FAST" != 0 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
             echo "apt: $M installed from the cached .debs (this runner image's own apt download)"
           else
             echo "apt: missing $M"
             dpkg-query -W -f='${binary:Package}=${Version}\n' | sort > "$RUNNER_TEMP/dpkg0"
             for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
-            if [ "$FAST" = 1 ] && [ -n "${M// /}" ]; then
+            if [ "$FAST" != 0 ] && [ -n "${M// /}" ]; then
               # keep the .debs apt just installed for the next job on this runner image (actions/cache, key = image version)
               rm -rf ~/aptdebs; mkdir -p ~/aptdebs
               (cd ~/aptdebs && apt-get download $(dpkg-query -W -f='${binary:Package}=${Version}\n' | sort | comm -13 "$RUNNER_TEMP/dpkg0" -) >/dev/null 2>&1) || rm -rf ~/aptdebs
@@ -489,8 +471,8 @@ jobs:
           set -euo pipefail
           mkdir -p out/frames
           FR=E01; CH="$CI_/$CN"
-          if [ "$FAST" = 1 ]; then
-            # fastbuild: E01 = film frames CUTF .. CUTF + E01N - 1 (film.cut_frames("E01")), dealt out over the chunks
+          if [ "$FAST" = 2 ]; then
+            # fastbuild=2: E01 = film frames CUTF .. CUTF + E01N - 1 (film.cut_frames("E01")), dealt out over the chunks
             FR=$(python3 -c "import sys; c, n, i, k = map(int, sys.argv[1:]); print(','.join(str(f) for f in list(range(c, c + n))[i::k]))" "$CUTF" "$E01N" "$CI_" "$CN")
             CH="0/1"
             echo "plate chunk $CI_/$CN (interleaved): $(echo "$FR" | tr ',' '\n' | grep -c .) frames"
@@ -544,6 +526,7 @@ jobs:
         run: |
           set -euo pipefail
           case "${{ inputs.retime }}" in 0|1) ;; *) echo "retime must be 0 or 1"; exit 1;; esac
+          case "${{ inputs.fastbuild }}" in 0|1|2) ;; *) echo "fastbuild must be 0, 1 or 2"; exit 1;; esac
           go=0
           if [ "${{ inputs.mode }}" = film ] || [ "${{ inputs.mode }}" = check ] || [ "${{ inputs.retime }}" = 1 ]; then go=1; fi
           if [ "$go" = 1 ]; then
