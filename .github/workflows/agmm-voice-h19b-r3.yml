@@ -1,5 +1,6 @@
 name: agmm voice h19b r3
 run-name: agmm voice h19b r3, three whole-pass reads picked against the hook and flow brief (VoxCPM2 Sam clone, moderate denoise)
+# (rerun 2: speaker-encoder load fixed for the runner's current torch)
 # H19B voice round 3 (16 Dec 2026): 36 passes, picked by synth_h19r3.py against the owner's hook and flow brief. Based on round 1 (12 Dec 2026). Same engine and reference as the owner's final H30B pick (VoxCPM2, Apache-2.0, cloning the company's
 # hash-locked Sam reference; whole script in one pass; DeepFilterNet3 moderate). Three configs x 6 whole-script passes; per config the
 # word-perfect pass with no badly said name and the best style score; packs cut at the natural silences; then denoised.

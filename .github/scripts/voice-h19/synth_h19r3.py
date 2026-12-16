@@ -14,6 +14,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import synth_h19 as H
 R5, S, V, SR = H.R5, H.S, H.V, H.SR
+
+
+def _legacy_encoder_load():
+    """resemblyzer 0.1.4 ships its speaker encoder as a pre-1.6 pickle; the runner's current torch refuses that under its weights_only
+    default. The file comes from the pinned pip package, so load it the old way, for that module only."""
+    try:
+        import torch, resemblyzer.voice_encoder as RV
+
+        class _T:
+            def __getattr__(self, n): return getattr(torch, n)
+            @staticmethod
+            def load(*a, **k): k["weights_only"] = False; return torch.load(*a, **k)
+        RV.torch = _T()
+    except Exception as e:
+        print("encoder patch skipped: %s" % type(e).__name__, flush=True)
+
+
+_legacy_encoder_load()
 BRIEF = {}
 
 
