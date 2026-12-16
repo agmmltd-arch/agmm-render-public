@@ -1203,7 +1203,7 @@ jobs:
           # timeline.json / mix.json / the merge report / the Alfred logs carry script words: they stay out of this public
           # artifact; the numeric shot timing goes in instead
           python3 -c "import json;t=json.load(open('film/assets/timeline.json'));json.dump({'total':t['total'],'cut':float('$CUT'),'cutf':int('$CUTF'),'loop':t.get('loop')},open('result/timing_numeric.json','w'))"
-          ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf scale=540:960 -c:v libx264 -crf 24 -preset slow -c:a aac -b:a 128k enc/PREVIEW_540.mp4 || true
+          ffmpeg -nostdin -y -loglevel error -i result/FINAL.mp4 -vf scale=540:960:flags=lanczos -c:v libx264 -crf 18 -preset slow -tune film -pix_fmt yuv420p -c:a aac -b:a 128k enc/PREVIEW_540.mp4 || true
           python3 - <<'PY'
           import glob, json
           per = []
