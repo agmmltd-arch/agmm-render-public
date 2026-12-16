@@ -1,0 +1,79 @@
+name: agmm voice h19b final A tempo
+run-name: agmm voice h19b final, the owner's pick (round-4 read A) with its pace evening, as a film pack (assembly only)
+# H19B final voice (16 Dec 2026). The owner picked round-4 read A with the per-paragraph pace evening. This turns the denoised pack
+# H19Br4Am-49895130241 into the film pack H19Br5At-<run>: ffmpeg atempo per paragraph (pitch kept), word timings scaled. No synthesis,
+# no private checkout. Audio and transcripts never reach this log or a plain artifact.
+on:
+  push:
+    branches: [adam/h19b-voice]
+    paths: ['.github/workflows/agmm-voice-h19b-final-a-tempo.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-voice-h19b-final-a-tempo
+  cancel-in-progress: false
+env:
+  SRC_RUN: '49895130241'
+  SRC_LABEL: H19Br4Am-49895130241
+jobs:
+  tempo:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 1, sparse-checkout: .github/scripts/voice-h19}
+      - name: Runtime
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Fetch and decrypt the picked read's denoised pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+        run: |
+          set -euo pipefail
+          gh run download "$SRC_RUN" -R agmmltd-arch/agmm-render-public -n "voicefree-chatterbox-$SRC_LABEL-ENC" -D "$RUNNER_TEMP/enc"
+          mkdir -p "$RUNNER_TEMP/pin"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/enc/synth-pack.enc" | tar -x -C "$RUNNER_TEMP/pin"
+          echo "files: $(ls "$RUNNER_TEMP/pin" | wc -l)"
+      - name: Even the pace, repack (ids and numbers only)
+        run: python3 .github/scripts/voice-h19/tempo_h19.py "$RUNNER_TEMP/pin" "$RUNNER_TEMP/asm" "${{ github.run_id }}"
+      - name: Encrypt the film pack (VOICEFREE_PASS)
+        env: {VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}'}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
+          p="$RUNNER_TEMP/asm/packs/H19Br5At-${{ github.run_id }}"; [ -f "$p/results.json" ]
+          mkdir -p "$RUNNER_TEMP/up"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/synth-pack.enc"
+          echo "pack files: $(ls "$p" | wc -l)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: 'voicefree-chatterbox-H19Br5At-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/synth-pack.enc', retention-days: 30, if-no-files-found: error}
+      - name: Encrypt the deliverables to the operator's key
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/asm/deliver" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          cp -r "$RUNNER_TEMP/asm/packs" "$RUNNER_TEMP/asm/deliver/pack"
+          tar -C "$RUNNER_TEMP/asm/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: voice-h19b-final-A-REKEY, path: '${{ runner.temp }}/rep', retention-days: 14, if-no-files-found: warn}
