@@ -1,5 +1,6 @@
 name: agmm voice h19b r3
 run-name: agmm voice h19b r3, three whole-pass reads picked against the hook and flow brief (VoxCPM2 Sam clone, moderate denoise)
+# (rerun 3: torch pinned to 2.15.0, the 12 Dec version)
 # (rerun 2: speaker-encoder load fixed for the runner's current torch)
 # H19B voice round 3 (16 Dec 2026): 36 passes, picked by synth_h19r3.py against the owner's hook and flow brief. Based on round 1 (12 Dec 2026). Same engine and reference as the owner's final H30B pick (VoxCPM2, Apache-2.0, cloning the company's
 # hash-locked Sam reference; whole script in one pass; DeepFilterNet3 moderate). Three configs x 6 whole-script passes; per config the
@@ -47,11 +48,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg libsndfile1
           python -m pip install --upgrade pip
+          echo "torch==2.15.0" > "$RUNNER_TEMP/c.txt"; export PIP_CONSTRAINT="$RUNNER_TEMP/c.txt"   # torch 2.16 (after 12 Dec) dropped torch.jit.script, which the pinned VoxCPM needs
           python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
           python -m pip install "voxcpm @ git+https://github.com/OpenBMB/VoxCPM.git@$VOXCPM_COMMIT" --extra-index-url https://download.pytorch.org/whl/cpu
           python -m pip install soundfile librosa soxr faster-whisper webrtcvad-wheels --extra-index-url https://download.pytorch.org/whl/cpu
           python -m pip install --no-deps resemblyzer==0.1.4
           python -m pip install -U "av>=14"
+          python -c "import torch, torchaudio; print('torch', torch.__version__, 'torchaudio', torchaudio.__version__)"
           grep -m1 "model name" /proc/cpuinfo; nproc
       - name: Synthesize and check (ids and numbers only in this log)
         run: python .github/scripts/voice-h19/synth_h19r3.py synth private "$FOLDER" "${{ matrix.shard }}" 18 "$RUNNER_TEMP/out"
