@@ -1,0 +1,18 @@
+"""  synth_h40.py synth PRIVATE_DIR FOLDER SHARD NSHARDS OUTDIR
+  synth_h40.py assemble PRIVATE_DIR FOLDER SHARDS_DIR OUTDIR RUN_ID        (the log carries ids and numbers only)"""
+import sys, pathlib
+import common_h40 as C
+import synth_h19r4 as R4
+C.patch(R4.V, sys.argv[2], sys.argv[3])
+_s = R4.score4
+
+
+def score4(r, script):
+    res = _s(r, script)
+    if len(res) > 2 and "p5_drags" in res[1] and res[2]["p5_len_s"] <= 5.6: res[1].remove("p5_drags")      # this P5 is longer
+    return res
+
+
+R4.score4 = score4
+if sys.argv[1] == "synth": R4.R5.synth_mode(pathlib.Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), pathlib.Path(sys.argv[6]))
+else: R4.assemble_mode(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], pathlib.Path(sys.argv[5]), sys.argv[6])
