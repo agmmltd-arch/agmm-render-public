@@ -14,6 +14,7 @@ on:
       mblur: { description: 1 = motion blur, required: false, default: '0' }
       project_path: { description: folder, required: false, default: hailmary/H40B/blender-film }
       assets: { description: 'Poly Haven specs, space separated', required: false, default: '' }
+      opts: { description: 'extra proof.py options, e.g. --tlimit 0 --fstop 2.8 --finish 1 --look base', required: false, default: '' }
 permissions: { contents: read }
 concurrency: { group: 'h40b-proof-${{ inputs.label }}', cancel-in-progress: false }
 env: { BLV: 5.2.5, BLSHA: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204 }
@@ -118,10 +119,13 @@ jobs:
           PY
           )"; echo "assets: $A"; [ -z "${A// /}" ] || python3 fetch_polyhaven.py $A || echo "asset fetch incomplete"
       - name: Render
-        env: { C: '${{ matrix.c }}', N: '${{ inputs.chunks }}', CAMS: '${{ inputs.cams }}', M: '${{ inputs.mods }}', R: '${{ inputs.res }}', SA: '${{ inputs.samples }}', MB: '${{ inputs.mblur }}', PP: '${{ inputs.project_path }}' }
+        env: { C: '${{ matrix.c }}', N: '${{ inputs.chunks }}', CAMS: '${{ inputs.cams }}', M: '${{ inputs.mods }}', R: '${{ inputs.res }}', SA: '${{ inputs.samples }}', MB: '${{ inputs.mblur }}', PP: '${{ inputs.project_path }}', OP: '${{ inputs.opts }}' }
         run: |
           set -euo pipefail; mkdir -p out
-          "$BL" -b --python-exit-code 1 --python "private/$PP/proof.py" -- --cams "$CAMS" --mods "$M" --res "$R" --samples "$SA" --mblur "$MB" --chunk "$C/$N" --outdir out 2>&1 | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tail -200
+          # opts: only "--name value" pairs of letters, digits, dot, minus (no shell text reaches the command line)
+          [[ -z "$OP" || "$OP" =~ ^(--[a-z]+\ [-A-Za-z0-9.]+\ ?)+$ ]] || { echo "opts refused"; exit 1; }
+          read -r -a OPA <<< "$OP"; echo "opts: ${OPA[*]:-none}"
+          "$BL" -b --python-exit-code 1 --python "private/$PP/proof.py" -- --cams "$CAMS" --mods "$M" --res "$R" --samples "$SA" --mblur "$MB" --chunk "$C/$N" --outdir out ${OPA[@]+"${OPA[@]}"} 2>&1 | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tail -200
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: { name: 'h40b-proof-${{ inputs.label }}-${{ matrix.c }}', path: out, retention-days: 7, if-no-files-found: warn }
