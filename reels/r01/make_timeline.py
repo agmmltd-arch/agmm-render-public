@@ -200,7 +200,8 @@ def build(sents, wt, estimated, ratio):
         s["t1"] = shots[i + 1]["t0"] if i + 1 < len(shots) else total
 
     # ---------------------------------------------------------------- headline, bubble, close-up lines
-    headline = {"t_in": 1 / FPS, "t_out": shots[1]["t0"], "l1": "UK Pro: no Skydive yet", "l2": "Open-source alternative"}
+    headline = {"t_in": -0.06,   # first word already half in on frame 0 (guide 3.1: "the headline is already building")
+                 "t_out": shots[1]["t0"], "l1": "UK Pro: no Skydive yet", "l2": "Open-source alternative"}
     bubble = {"t0": q(sent_end(6) - 0.4), "t1": shots[[s["id"] for s in shots].index("A8b")]["t0"], "text": "Is it actually free?"}
     lines = {"A8b": "You pay for the model", "A9": "The catch"}
 
@@ -291,7 +292,7 @@ def build(sents, wt, estimated, ratio):
     # ---------------------------------------------------------------- counts for the checks
     struct = [s["t0"] for s in shots[1:]] + [q(kw)]       # the keyword landing is the close's structural change
     events = list(struct)
-    events += [headline["t_in"] + k * 0.08 for k in range(4)] + [0.42]
+    events += [max(0.0, headline["t_in"] + k * 0.08) for k in range(4)] + [0.42]
     for s in shots:
         for k, v in s["ev"].items():
             if k in ("in",):
