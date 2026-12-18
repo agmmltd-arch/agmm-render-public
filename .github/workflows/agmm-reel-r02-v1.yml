@@ -1,0 +1,171 @@
+name: AGMM reel R02 v1
+run-name: AGMM reel R02 v1 ${{ inputs.mode }} ${{ inputs.label }}
+# R02 Reverse API Engineer v1 (18 Dec 2026): the R01 v4 film page (reels/r02v1) with R02's scenes. Picture only: the voice and
+# the mix are done off the runner. Footage clips and the timeline (it holds the caption text) are NOT in this public repo:
+# every job fetches them quietly from the private asset branch with the existing read-only deploy key, and the deliverables
+# are encrypted to the operator's key. mode=smoke renders a frame list; ranges renders only listed frame ranges.
+on:
+  workflow_dispatch:
+    inputs:
+      label: { description: short label, required: true }
+      mode: { description: 'film | smoke', required: false, default: film }
+      segments: { description: parallel render jobs, required: false, default: '16' }
+      assets_ref: { description: 'private asset branch in agmm-video-render (clips + timeline)', required: false, default: 'adam/r02-assets' }
+      ss: { description: Alfred supersampling, required: false, default: '1.75' }
+      ranges: { description: 'film patch: comma list of f0-f1 ranges (end exclusive); empty = whole film', required: false, default: '' }
+      smoke_frames: { description: 'smoke: frame list', required: false, default: '0,100,300,800,1250' }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-reel-r02v1-${{ inputs.label }}
+  cancel-in-progress: false
+env:
+  FFURL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+jobs:
+  prep:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      segs: ${{ steps.plan.outputs.segs }}
+    steps:
+      - name: Private assets (quiet fetch; footage clips and sfx never enter this public repo or its log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.assets_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "bad ref"; exit 1; }
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q "$RUNNER_TEMP/priv"
+          git -C "$RUNNER_TEMP/priv" remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          ok=0; for n in 1 2 3; do if git -C "$RUNNER_TEMP/priv" fetch -q --depth 1 origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private asset fetch failed"; rm -f "$K"; exit 1; }
+          git -C "$RUNNER_TEMP/priv" -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf "$RUNNER_TEMP/priv/.git"
+          echo "assets: $(find "$RUNNER_TEMP/priv/r02" -type f | wc -l) files"
+      - name: Plan segments (numbers only)
+        id: plan
+        env: { NSEG: '${{ inputs.segments }}', MODE: '${{ inputs.mode }}', RANGES: '${{ inputs.ranges }}' }
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = json.load(open(os.environ["RUNNER_TEMP"] + "/priv/r02/timeline.json"))["frames"]
+          if os.environ["MODE"] == "smoke":
+              print("segs=" + json.dumps(["smoke"]))
+          elif os.environ.get("RANGES", "").strip():
+              rs = []
+              for r in os.environ["RANGES"].split(","):
+                  a, b = (int(x) for x in r.strip().split("-")); assert 0 <= a < b <= n; rs.append(f"{a}-{b}")
+              print("segs=" + json.dumps(rs))
+          else:
+              k = max(1, min(20, int(os.environ["NSEG"])))
+              b = [round(i * n / k) for i in range(k + 1)]
+              print("segs=" + json.dumps([f"{b[i]}-{b[i+1]}" for i in range(k)]))
+          PY
+          cat "$GITHUB_OUTPUT"
+          rm -rf "$RUNNER_TEMP/priv"
+
+  render:
+    needs: prep
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seg: ${{ fromJSON(needs.prep.outputs.segs) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, sparse-checkout: reels/r02v1 }
+      - name: Runtime (ffmpeg, Node 22, playwright-core, chromium-headless-shell)
+        run: |
+          set -euo pipefail
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
+          curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/node-v22.12.0-linux-x64/bin:$PATH"
+          cd reels/r02v1 && npm install --no-save --no-audit --no-fund --loglevel=error playwright-core@1.49.1
+          node node_modules/playwright-core/cli.js install chromium-headless-shell 2>&1 | tail -2
+          # Zodiak Italic (Fontshare, ITF FFL) is not redistributed in this repo: fetch the same file agmm.co.uk self-hosts, check its hash
+          curl -fsSL --retry 4 "https://cdn.fontshare.com/wf/YFLZBMMI3DYRSZHBNXVNB72OCINBINIT/AJUISU4RPSUOUSQPHGNMFKZ4M6TTQGWF/HUKQ64PZXOIVT5LHOHNUDCYHXBK5OR45.woff2" -o fonts/zodiak-italic.woff2
+          echo "63af701809888107dcb1d97912db01f713602b83f58b86a67ec404675f8ed0dd  fonts/zodiak-italic.woff2" | sha256sum -c -
+      - name: Private assets (quiet fetch; footage clips and sfx never enter this public repo or its log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.assets_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "bad ref"; exit 1; }
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q "$RUNNER_TEMP/priv"
+          git -C "$RUNNER_TEMP/priv" remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          ok=0; for n in 1 2 3; do if git -C "$RUNNER_TEMP/priv" fetch -q --depth 1 origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private asset fetch failed"; rm -f "$K"; exit 1; }
+          git -C "$RUNNER_TEMP/priv" -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf "$RUNNER_TEMP/priv/.git"
+          echo "assets: $(find "$RUNNER_TEMP/priv/r02" -type f | wc -l) files"
+      - name: Footage frames and timeline (from the private branch)
+        run: |
+          set -euo pipefail
+          cd reels/r02v1
+          cp "$RUNNER_TEMP/priv/r02/timeline.json" timeline.json
+          for c in "$RUNNER_TEMP"/priv/r02/clips/*.mp4; do n=$(basename "$c" .mp4); mkdir -p "footage/$n"; ffmpeg -nostdin -loglevel error -y -i "$c" -q:v 3 "footage/$n/%04d.jpg"; done
+          python3 -c "import json,os; d='footage'; json.dump({c: len([f for f in os.listdir(os.path.join(d,c)) if f.endswith('.jpg')]) for c in sorted(os.listdir(d)) if os.path.isdir(os.path.join(d,c))}, open(d+'/manifest.json','w')); print(open(d+'/manifest.json').read())"
+          rm -rf "$RUNNER_TEMP/priv"
+      - name: Render the segment
+        env: { SEG: '${{ matrix.seg }}', SS: '${{ inputs.ss }}', SMOKE: '${{ inputs.smoke_frames }}' }
+        run: |
+          set -euo pipefail
+          cd reels/r02v1
+          [[ "$SS" =~ ^[0-9.]+$ ]] || { echo "bad ss"; exit 1; }
+          (python3 -m http.server 8411 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 1
+          if [ "$SEG" = smoke ]; then A=0; B=0; export FRAMES="$SMOKE"; else A=${SEG%-*}; B=${SEG#*-}; fi
+          ok=0
+          for try in 1 2 3; do
+            if node render.mjs "http://127.0.0.1:8411/film.html?ss=$SS" "$A" "$B" "$RUNNER_TEMP/seg.mp4" > "$RUNNER_TEMP/render.log" 2>&1 \
+               && grep -q "^TIMING" "$RUNNER_TEMP/render.log" && ! grep -q "context_lost=true" "$RUNNER_TEMP/render.log"; then ok=1; break; fi
+            echo "attempt $try failed"; grep -v "^frame" "$RUNNER_TEMP/render.log" | grep -iE "error|lost|PAGE|TIMING" | tail -20; sleep 5
+          done
+          grep "^PAGE" "$RUNNER_TEMP/render.log" || true
+          [ "$ok" = 1 ] || exit 1
+          grep "^TIMING" "$RUNNER_TEMP/render.log"
+          echo "$SEG" > "$RUNNER_TEMP/seg.txt"; grep "^TIMING" "$RUNNER_TEMP/render.log" >> "$RUNNER_TEMP/seg.txt"
+      - name: Encrypt the segment to the operator's key
+        env: { SEG: '${{ matrix.seg }}' }
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/deliver"; cp "$RUNNER_TEMP/seg.mp4" "$RUNNER_TEMP/seg.txt" "$RUNNER_TEMP/deliver/"
+          echo "NAME=r02v1-seg-$(echo "$SEG" | tr -c '0-9a-z\n' '_')-REKEY" >> "$GITHUB_ENV"
+      - name: Rekey
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/deliver" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: { name: '${{ env.NAME }}-${{ inputs.label }}', path: '${{ runner.temp }}/rep', retention-days: 14, if-no-files-found: error }
