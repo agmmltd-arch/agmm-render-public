@@ -20,6 +20,7 @@ on:
       segments: { description: parallel render jobs, required: false, default: '16' }
       assets_ref: { description: 'private asset branch in agmm-video-render (footage clips + sfx)', required: false, default: 'adam/r01-v2-assets' }
       ss: { description: Alfred supersampling on the home and close layouts, required: false, default: '1.75' }
+      ranges: { description: 'film patch: comma list of f0-f1 frame ranges to render (end exclusive); empty = whole film', required: false, default: '' }
       smoke_frames: { description: 'smoke: frame list', required: false, default: '0,9,30,94,117,161,278,338,381,484,592,754,814,850,1111,1160,1221' }
 permissions:
   contents: read
@@ -72,7 +73,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/pack"
       - name: Segments
         id: plan
-        env: { NSEG: '${{ inputs.segments }}', MODE: '${{ inputs.mode }}', SMOKE: '${{ inputs.smoke_frames }}' }
+        env: { NSEG: '${{ inputs.segments }}', MODE: '${{ inputs.mode }}', SMOKE: '${{ inputs.smoke_frames }}', RANGES: '${{ inputs.ranges }}' }
         run: |
           set -euo pipefail
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
@@ -81,6 +82,11 @@ jobs:
           n = tl["frames"]
           if os.environ["MODE"] == "smoke":
               print("segs=" + json.dumps(["smoke"]))
+          elif os.environ.get("RANGES", "").strip():
+              rs = []
+              for r in os.environ["RANGES"].split(","):
+                  a, b = (int(x) for x in r.strip().split("-")); assert 0 <= a < b <= n; rs.append(f"{a}-{b}")
+              print("segs=" + json.dumps(rs))
           else:
               k = max(1, min(20, int(os.environ["NSEG"])))
               b = [round(i * n / k) for i in range(k + 1)]
@@ -216,7 +222,7 @@ jobs:
           rm -f "$K"; rm -rf "$RUNNER_TEMP/priv/.git"
           echo "assets: $(find "$RUNNER_TEMP/priv/r01v2" -type f | wc -l) files"
       - name: Decrypt, join, mix, mux
-        env: { VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}', MODE: '${{ inputs.mode }}' }
+        env: { VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}', MODE: '${{ inputs.mode }}', RANGES: '${{ inputs.ranges }}' }
         run: |
           set -euo pipefail
           D="$RUNNER_TEMP/d"; O="$RUNNER_TEMP/deliver"; mkdir -p "$D/prep" "$O"
@@ -233,7 +239,9 @@ jobs:
           PY
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i "$D/list.txt" -c copy "$D/picture.mp4"
           cp "$D/prep/timeline.json" "$O/timeline.json"
-          if [ "$MODE" = smoke ]; then
+          if [ -n "$RANGES" ] && [ "$MODE" = film ]; then
+            for d in "$D"/r01v4-seg-*/; do k=$(head -1 "$d/seg.txt"); cp "$d/seg.mp4" "$O/patch_$k.mp4"; done
+          elif [ "$MODE" = smoke ]; then
             ffmpeg -nostdin -y -loglevel error -i "$D/picture.mp4" "$O/smoke_%03d.png"
           else
             python3 reels/r01v4/mix_audio.py "$D/prep/timeline.json" "$D/prep/voice.wav" "$RUNNER_TEMP/priv/r01v2/sfx" "$D/audio"

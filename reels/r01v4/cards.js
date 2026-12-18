@@ -425,13 +425,13 @@ const catchCard = {
 const close = {
   css: `
 .kc-comment { position: absolute; left: 0; right: 0; top: 996px; text-align: center; font-family: "Zodiak", Georgia, serif; font-style: italic; font-size: 76px; line-height: 1; color: var(--ink); }
-.kc-word { position: absolute; left: 0; right: 0; top: 1124px; display: flex; justify-content: center; }
+.kc-word { position: absolute; left: 0; right: 0; top: 1104px; display: flex; justify-content: center; }
 .kc-slab { position: relative; display: flex; align-items: center; padding: 22px 40px 26px; border-radius: 18px; background: linear-gradient(180deg, #1bc3e0, #01aecd);
   box-shadow: inset 0 1px 0 rgba(255,255,255,0.45), 0 24px 50px -16px rgba(1,150,178,0.75); transform-origin: 50% 50%; overflow: hidden; }
 .kc-slab .sheen { border-radius: 18px; mix-blend-mode: normal; background: linear-gradient(105deg, rgba(255,255,255,0) 38%, rgba(255,255,255,0.55) 50%, rgba(255,255,255,0) 62%) no-repeat; background-size: 60% 100%; }
 .kc-slab i { font-family: "Zodiak", Georgia, serif; font-style: italic; font-weight: 400; font-size: 112px; color: var(--ink); line-height: 1; position: relative; top: 8px; }
 .kc-slab b { display: inline-block; font-weight: 900; font-size: 110px; letter-spacing: -0.02em; line-height: 1; color: var(--ink); }
-.kc-field { position: absolute; left: 140px; right: 140px; top: 1318px; height: 116px; display: flex; align-items: center; padding: 0 16px 0 38px;
+.kc-field { position: absolute; left: 140px; right: 140px; top: 1300px; height: 116px; display: flex; align-items: center; padding: 0 16px 0 38px;
   background: linear-gradient(180deg, #ffffff, #f8f6f1); border-radius: 58px; font-weight: 700; font-size: 44px; letter-spacing: 0.02em; white-space: nowrap;
   box-shadow: inset 0 0 0 1.5px #d8d2c5, 0 14px 30px -12px rgba(19,37,46,0.25); }
 .kc-field.hot { box-shadow: inset 0 0 0 3px var(--cyan), 0 18px 40px -12px rgba(1,176,207,0.55); }
@@ -440,7 +440,7 @@ const close = {
 .kc-field .send { margin-left: auto; width: 84px; height: 84px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #ece8df; position: relative; }
 .kc-field .send.on { background: var(--cyan); }
 .kc-field .send .sr { position: absolute; inset: 0; border-radius: 50%; border: 4px solid var(--cyan); opacity: 0; }
-.kc-spark { position: absolute; left: 540px; top: 1202px; width: 0; height: 0; }
+.kc-spark { position: absolute; left: 540px; top: 1182px; width: 0; height: 0; }
 .kc-spark b { position: absolute; left: -15px; top: -15px; width: 30px; height: 30px; opacity: 0; }
 .kc-spark b svg { width: 30px; height: 30px; display: block; }`,
   html: () => `

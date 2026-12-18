@@ -276,15 +276,18 @@ async function boot() {
         A.style.zIndex = 2; B.style.zIndex = 1;
         A.style.opacity = String(1 - e);
         const ai = sceneOf[st.a.id].inner; if (ai) ai.style.boxShadow = 'none';
-        const bg = A.querySelector('.rp-big'), cp = A.querySelector('.rp-copy');   // v4: the MIT badge clears before the counter rolls
-        if (bg) bg.style.opacity = String(1 - clamp(p / 0.2, 0, 1));
-        if (cp) cp.style.opacity = String(1 - clamp(p / 0.2, 0, 1));
+        if (st.a.id === 'A3b') {   // v4: the MIT badge clears before the counter rolls (f266-267 ghost)
+          const bg = A.querySelector('.rp-big'), cp = A.querySelector('.rp-copy');
+          if (bg) bg.style.opacity = String(1 - clamp(p / 0.2, 0, 1));
+          if (cp) cp.style.opacity = String(1 - clamp(p / 0.2, 0, 1));
+        }
       } else if (st.type === 'recede') {
         const ea = eio(clamp(p / 0.8, 0, 1)), eb = eout(clamp((p - 0.25) / 0.75, 0, 1));
         A.style.transform = `translateY(${-160 * ea}px) scale(${1 - 0.42 * ea})`; A.style.opacity = String(1 - ea); A.style.filter = `blur(${8 * ea}px)`;
         B.style.opacity = String(eb);
       }
     }
+    if (!(st.b && st.type === 'morph' && st.a.id === 'A3b') && sceneOf.A3b) { const r = sceneOf.A3b.el || null; const q = r ? r : null; if (q) { const bg = q.querySelector('.rp-big'), cp = q.querySelector('.rp-copy'); if (bg) bg.style.opacity = ''; if (cp) cp.style.opacity = ''; } }
     for (const s of vis) { if (!(st.b && st.type === 'morph' && s.id === st.a.id)) { const ii = sceneOf[s.id].inner; if (ii) ii.style.boxShadow = ''; } }
     const cur = st.b && st.p >= 0.5 ? st.b : st.a;
     // back from the "but" close-up: the price card comes up from depth while Alfred pulls out (v3 Z2)
