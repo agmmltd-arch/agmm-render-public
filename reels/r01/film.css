@@ -1,0 +1,74 @@
+/* R01 v1 film: the approved style frames' look (style-frames/shared.css), extended to every card. STYLE-GUIDE v2 section 4. */
+@font-face { font-family: "Inter"; src: url("fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; }
+@font-face { font-family: "Zodiak"; src: url("fonts/zodiak-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-400.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-700.woff2") format("woff2"); font-weight: 700; }
+
+:root {
+  --ground: #f5f3ee; --card: #fbfaf6; --hair: #e3ded3; --ink: #13252e; --ink-2: #566870; --ink-4: #7d8b91;
+  --cyan: #01b0cf; --cyan-soft: #d6f1f6; --gold: #80642e; --gold-tint: #f5e6b8; --rust: #a8442a; --rust-tint: #f6e4dc;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #2a2a2a; width: 1080px; height: 1920px; overflow: hidden; }
+#frame {
+  position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; overflow: hidden;
+  background-color: var(--ground);
+  background-image:
+    radial-gradient(ellipse 620px 520px at 540px 1560px, rgba(222, 215, 199, 0.55), rgba(222, 215, 199, 0) 100%),
+    radial-gradient(circle at 12px 12px, rgba(19, 37, 46, 0.075) 1.7px, rgba(19, 37, 46, 0) 2.3px);
+  background-size: 1080px 1920px, 24px 24px;
+  font-family: "Inter", system-ui, sans-serif; color: var(--ink);
+  font-feature-settings: "cv11" 1; -webkit-font-smoothing: antialiased;
+}
+#frame.lay-close { background-image:
+    radial-gradient(ellipse 600px 480px at 540px 700px, rgba(222, 215, 199, 0.5), rgba(222, 215, 199, 0) 100%),
+    radial-gradient(circle at 12px 12px, rgba(19, 37, 46, 0.075) 1.7px, rgba(19, 37, 46, 0) 2.3px); }
+#frame.lay-closeup { background-image: radial-gradient(circle at 12px 12px, rgba(19, 37, 46, 0.075) 1.7px, rgba(19, 37, 46, 0) 2.3px); background-size: 24px 24px; }
+.layer { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; }
+#alf { position: absolute; display: block; }
+
+/* ---- headline zone (134 to 326) ---- */
+.headline { position: absolute; left: 75px; top: 150px; width: 930px; }
+.headline .l1 { font-weight: 800; font-size: 64px; line-height: 1.04; letter-spacing: -0.025em; white-space: nowrap; }
+.headline .l1 span { display: inline-block; }
+.headline .l2 {
+  display: inline-block; margin-top: 14px; padding: 2px 22px 8px 18px; background: var(--cyan); color: var(--ink); white-space: nowrap;
+  font-family: "Zodiak", Georgia, serif; font-style: italic; font-weight: 400; font-size: 62px; line-height: 1.12; letter-spacing: -0.01em;
+  transform-origin: 0 50%;
+}
+.section-title { position: absolute; left: 75px; top: 196px; width: 930px; font-weight: 800; font-size: 58px; letter-spacing: -0.025em; line-height: 1.05; white-space: nowrap; }
+.bubble {
+  position: absolute; left: 75px; top: 160px; padding: 22px 34px 26px; background: #ffffff; border: 3px solid var(--cyan); border-radius: 28px;
+  font-weight: 800; font-size: 60px; letter-spacing: -0.02em; line-height: 1; white-space: nowrap; transform-origin: 30% 100%;
+}
+.bubble::after { content: ""; position: absolute; left: 64px; bottom: -26px; width: 40px; height: 40px; background: #ffffff;
+  border-right: 3px solid var(--cyan); border-bottom: 3px solid var(--cyan); transform: rotate(45deg) skew(12deg, 12deg); }
+.bigline { position: absolute; left: 75px; top: 170px; width: 930px; font-weight: 800; font-size: 88px; letter-spacing: -0.035em; line-height: 1;
+  white-space: nowrap; text-shadow: 0 0 18px var(--ground), 0 0 6px var(--ground); }
+.bigline.gold span { box-shadow: inset 0 -16px 0 var(--gold-tint); }
+
+/* ---- panel (326 to 960) ---- */
+.card {
+  position: absolute; left: 75px; top: 340px; width: 930px; height: 600px; overflow: hidden;
+  background: var(--card); border: 2px solid var(--hair); border-radius: 10px; color: var(--ink);
+  padding: 40px 46px 0 46px; transform-origin: 50% 50%;
+}
+.kicker { font-family: "JetBrains Mono", monospace; font-weight: 700; font-size: 24px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-2); display: flex; align-items: center; gap: 14px; white-space: nowrap; }
+.kicker .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--cyan); }
+.kicker .dot.rust { background: var(--rust); }
+.kicker .dot.gold { background: var(--gold); }
+.source {
+  position: absolute; left: 46px; right: 70px; bottom: 30px; padding-top: 18px; border-top: 1.5px solid var(--hair);
+  font-family: "JetBrains Mono", monospace; font-size: 24px; color: var(--ink-4); letter-spacing: -0.01em; white-space: nowrap;
+}
+.tag { font-family: "JetBrains Mono", monospace; font-size: 24px; padding: 7px 14px; border: 1.5px solid #cfc9bc; border-radius: 4px; color: var(--ink-2); letter-spacing: 0.02em; text-transform: none; }
+.tag.ink { border-color: var(--ink); color: var(--ink); font-weight: 700; }
+.ico { display: inline-block; vertical-align: middle; flex: none; }
+
+/* ---- captions (998 to 1152) ---- */
+.caption {
+  position: absolute; left: 65px; right: 65px; top: 1010px; height: 130px; display: flex; align-items: center; justify-content: center; gap: 0.26em;
+  font-weight: 800; font-size: 72px; letter-spacing: -0.02em; line-height: 1; color: var(--ink); white-space: nowrap;
+}
+.caption .hl { font-feature-settings: "tnum" 1; background: var(--cyan); color: var(--ink); padding: 6px 16px 10px; border-radius: 6px; }
+.lay-closeup .caption span:not(.hl) { text-shadow: 0 0 14px var(--ground), 0 0 5px var(--ground), 0 0 2px var(--ground); }
