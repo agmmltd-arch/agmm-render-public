@@ -366,7 +366,7 @@ const quote = {
     <div class="source st">${SRC_GH} · README</div>
   </div>`,
   update(r, t, ev, v, te) {
-    arrive(r, t, te);
+    arrive(r, t, v === 'pay' ? te - 2 : te);  // the punch back in lands on a composed card
     $(r, '.h1').style.backgroundSize = `${v === 'pay' ? 100 : expo(prog(t, ev.free, 0.35)) * 100}% 34%`;
     $(r, '.h2').style.backgroundSize = `${v === 'pay' ? expo(prog(t, ev.pay, 0.6)) * 100 : 0}% 34%`;
     sheen(r, t, [ev.free, ev.pay]);
