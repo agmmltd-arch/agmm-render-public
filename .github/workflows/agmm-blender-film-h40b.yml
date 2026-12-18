@@ -44,6 +44,7 @@ on:
       retime: { description: '1 = every timing follows THIS voice pack (film.py retime in the voice job: shots, dissolves, counters, sound cues, the ending beats and the plate length); 0 = the committed timing.json', required: false, default: '0' }
       sfx: { description: 'sound effects: earshot (Earshot @7a7f7c5c, pinned, runner only; sfx_earshot.py) | legacy (sound.py CC0 bed). mode=check with a label starting "sound-" runs the sound-only proof job', required: false, default: 'legacy' }
       mods: { description: 'builder modules to use, comma separated (bhull,brig,...), none = stand-ins only, empty = every module the commit has', required: false, default: '' }
+      ending: { description: 'build = the ending as the voice build lays it (build_film.py) | desk:<run id> = the H40B film-timed ending (18 Dec 2026): dry_timeline.py --film-timing on the committed timing.json, test_ending.js must say OK, the desk plate from that bdesk proof run (plate.json = plate-desk.json, 1 frame), the voice = the pack takes P1..P7 back to back. Needs retime=0 and plate=none', required: false, default: 'build' }
       fastbuild: { description: '1 = fast job setup (render/plate jobs: unpacked-Blender cache, apt libraries from cached .debs; Blender, render.py and every frame list unchanged); 2 = that + numeric frame lists dealt out over the chunks (balanced chunks; changes some pixels slightly, see the render step); 0 = the old path exactly', required: false, default: '1' }
 permissions:
   contents: read
@@ -662,6 +663,10 @@ jobs:
           curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
           python3 -m pip install --quiet --retries 4 numpy scipy pillow
+          case "${{ inputs.ending }}" in desk:*)
+            curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+            echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH";;
+          esac
       - name: Voice pack (decrypt)
         if: steps.need.outputs.go == '1'
         env:
@@ -681,6 +686,9 @@ jobs:
           RT: ${{ inputs.retime }}
           VRID: ${{ inputs.voice_run_id }}
           VLAB: ${{ inputs.voice_label }}
+          EN: ${{ inputs.ending }}
+          PLI: ${{ inputs.plate }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cp -r "private/${{ inputs.old_path }}" film
@@ -694,6 +702,63 @@ jobs:
             exit 1
           fi
           echo "build_film.py ok ($(wc -l < "$RUNNER_TEMP/build_film.log") log lines, not printed)"
+          case "$EN" in build) ;; desk:[0-9]*)
+            # H40B film-timed ending (ENDING builder's recipe, 18 Dec 2026). The timeline and film.html come from dry_timeline.py
+            # --film-timing on the COMMITTED timing.json (the Blender frames were rendered to it), the plate is the bdesk desk
+            # render, and the voice is the pack's takes back to back. Logs: numbers and pass/fail only (they can carry words).
+            [ "$RT" = 0 ] || { echo "ending=desk needs retime=0 (the committed timing.json)"; exit 1; }
+            [ "$PLI" = none ] || { echo "ending=desk needs plate=none (the desk plate replaces E01)"; exit 1; }
+            TJ0="$GITHUB_WORKSPACE/blend/$PP/timing.json"
+            NR=$(find "$RUNNER_TEMP/voice" -name results.json | wc -l)
+            [ "$NR" = 1 ] || { echo "voice pack: $NR results.json files, expected 1"; exit 1; }
+            mkdir -p "$RUNNER_TEMP/pk"; ln -sfn "$(dirname "$(find "$RUNNER_TEMP/voice" -name results.json)")" "$RUNNER_TEMP/pk/$VLAB"
+            # the plate: bdesk proof cam "desk" (540x960) from that run, lanczos to the 1080x1920 page, 1 frame
+            DR="${EN#desk:}"
+            ok=0; for n in 1 2 3; do rm -rf "$RUNNER_TEMP/desk"; if gh run download "$DR" -R "${{ github.repository }}" -p "h40b-proof-*" -D "$RUNNER_TEMP/desk"; then ok=1; break; fi; sleep $((n * 20)); done
+            [ "$ok" = 1 ] || { echo "DESK PLATE: run $DR not downloadable"; exit 1; }
+            DP=$(find "$RUNNER_TEMP/desk" -name "desk_S09_*.png" | head -1); [ -n "$DP" ] || { echo "DESK PLATE: no desk_S09_*.png in run $DR"; exit 1; }
+            mkdir -p assets/plate; rm -f assets/plate/*
+            python3 - "$DP" <<'PYD'
+          import json, sys
+          from PIL import Image
+          im = Image.open(sys.argv[1]).convert("RGB"); print("DESK PLATE source", im.size, "->", (1080, 1920))
+          im.resize((1080, 1920), Image.LANCZOS).save("assets/plate/p0000.jpg", quality=95)
+          pl = json.load(open("plate-desk.json")); pl["frames"] = 1
+          json.dump(pl, open("assets/plate/plate.json", "w"))
+          PYD
+            python3 dry_timeline.py --pack "$RUNNER_TEMP/pk/$VLAB" --film-timing "$TJ0" > "$RUNNER_TEMP/dry.log" 2>&1 || { echo "dry_timeline.py failed (log not printed)"; grep -oE '^[A-Za-z_.]*(Error|Exception)\b' "$RUNNER_TEMP/dry.log" | tail -1 || true; exit 1; }
+            grep -E '^FILM-TIMED ' "$RUNNER_TEMP/dry.log" || { echo "dry_timeline.py printed no FILM-TIMED line"; exit 1; }
+            node test_ending.js > "$RUNNER_TEMP/te.log" 2>&1 || true
+            grep -E '^(match cut|pops|captions: band)' "$RUNNER_TEMP/te.log" | sed -E 's/^(captions: band[^|]*).*/\1/' || true
+            [ "$(tail -1 "$RUNNER_TEMP/te.log")" = OK ] || { echo "TEST_ENDING FAILED ($(wc -l < "$RUNNER_TEMP/te.log") lines, not printed)"; exit 1; }
+            echo "TEST_ENDING OK"
+            # the voice: P1..P7 back to back at their take lengths (P1..P5 at timing.json paragraphs, P6/P7 after), as
+            # film.py retime_pack totals them; the old build's other clips (its music, beds and cue sounds were laid on
+            # ITS ending) are dropped. The Blender effects stem is merged in assemble.
+            python3 - "$RUNNER_TEMP/pk/$VLAB/results.json" "$TJ0" <<'PYM'
+          import json, os, sys
+          res = json.load(open(sys.argv[1])); F = json.load(open(sys.argv[2]))
+          dur = {tk["key"]: float(tk["dur_s"]) for tk in res["takes"]}
+          at = {k: float(v["at"]) for k, v in F["paragraphs"].items()}
+          at["P6"] = at["P5"] + dur["P5"]; at["P7"] = at["P6"] + dur["P6"]
+          m = json.load(open("mix.json")); tl = json.load(open("assets/timeline.json"))
+          voice = [c for c in m["clips"] if c.get("voice")]
+          keys = [os.path.basename(c["src"])[:2] for c in voice]
+          assert sorted(keys) == ["P%d" % i for i in range(1, 8)], keys
+          for c, k in zip(voice, keys):
+              c["at"], c["in"], c["out"] = round(at[k], 4), 0.0, dur[k]
+          end = at["P7"] + dur["P7"]
+          assert abs(end - float(tl["total"])) < 0.01 and abs(end - float(F["total"])) < 0.01, (end, tl["total"], F["total"])
+          nd = len(m["clips"]) - len(voice)
+          m["clips"] = voice; m["duration"] = float(tl["total"])
+          m["voice_spans"] = [[round(at[k], 3), round(at[k] + dur[k], 3)] for k in sorted(keys)]
+          json.dump(m, open("mix.json", "w"), indent=1)
+          print("MIX film-timed: %d takes back to back, %s, end %.3f s = timeline total %.3f; %d other clips of the old build dropped" % (
+                len(voice), " ".join("%s@%.3f" % (k, at[k]) for k in sorted(keys)), end, float(tl["total"]), nd))
+          PYM
+            ;;
+          *) echo "ending must be build or desk:<run id>"; exit 1;;
+          esac
           echo "total=$(python3 -c "import json;print(json.load(open('assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
           python3 -c "import json;t=json.load(open('assets/timeline.json'));print('total',t['total'],'ink_at',t.get('ink_at'),'world_at',t.get('world_at'))"
           # the narration's silences, numbers only: every paragraph join (the read's own silence, what plays, what the picture
@@ -1137,19 +1202,32 @@ jobs:
           # 10 Dec 2026: frames reused from a run on another timing show the wrong shot once a cut moves; fail before the mix
           python3 "$P/film.py" frames-check in/frames in/timings || { echo "FRAMES CHECK failed: re-render (no reuse_frames_run) or fix base_frames_run"; exit 1; }
           # a draft renders below 1080: bring the Blender frames to 1080x1920 so overlays, the Alfred segments and the master match
-          W0=$(python3 -c "from PIL import Image;import glob;print(Image.open(sorted(glob.glob('in/frames/f*.png'))[0]).size[0])")
-          if [ "$W0" != 1080 ]; then
-            mkdir -p f1080
-            ffmpeg -nostdin -y -loglevel error -start_number 0 -i in/frames/f%04d.png -vf "scale=1080:1920:flags=lanczos" -start_number 0 f1080/f%04d.png
-            rm -f in/frames/f*.png; mv f1080/f*.png in/frames/; echo "scaled $W0 -> 1080"
-          fi
+          # 18 Dec 2026: frame by frame, so a patch run on a base run of another size (a smoke run over previz frames) works too
+          python3 - <<'PYS'
+          import glob, os
+          from concurrent.futures import ProcessPoolExecutor
+          from PIL import Image
+          def one(p):
+              im = Image.open(p)
+              if im.size == (1080, 1920):
+                  return None
+              s = im.size; im.convert("RGB").resize((1080, 1920), Image.LANCZOS).save(p, compress_level=1); return s
+          fs = sorted(glob.glob("in/frames/f*.png"))
+          with ProcessPoolExecutor(os.cpu_count()) as ex:
+              got = list(ex.map(one, fs, chunksize=8))
+          by = {}
+          for s in got:
+              if s: by[s] = by.get(s, 0) + 1
+          print("scaled to 1080x1920:", {"%dx%d" % k: v for k, v in by.items()}, "of", len(fs))
+          PYS
           # every-frame review: the automatic anomaly list from the render jsons (motion checks below), then post.py
           # allsheets: EVERY Blender frame, 30 per sheet (6 x 5, 320x569 thumbs), frame, shot, camera and flags burned in
           python3 - <<'PY'
           import glob, json, os
           from PIL import Image, ImageDraw, ImageFont
           per = {}
-          for p in glob.glob("in/timings/*render-*.json"):
+          # base run's records first, this run's re-rendered frames on top (glob order is arbitrary)
+          for p in sorted(glob.glob("in/timings/*render-*.json"), key=lambda p: (not os.path.basename(p).startswith("base-"), p)):
               for x in json.load(open(p))["frames"]:
                   per[x["f"]] = x
           fr = sorted(int(os.path.basename(p)[1:5]) for p in glob.glob("in/frames/f*.png"))
