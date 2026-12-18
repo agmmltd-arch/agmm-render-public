@@ -55,8 +55,9 @@ jobs:
       - name: ffmpeg
         run: |
           set -euo pipefail
-          curl -fsSL --retry 4 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
       - name: Timeline (numbers only in the log)
         env: { MODE: '${{ inputs.mode }}' }
         run: |
@@ -106,8 +107,9 @@ jobs:
       - name: Runtime (ffmpeg, Node 22, playwright-core, chromium-headless-shell)
         run: |
           set -euo pipefail
-          curl -fsSL --retry 4 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
           curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH"
           export PATH="$RUNNER_TEMP/node-v22.12.0-linux-x64/bin:$PATH"
@@ -165,8 +167,9 @@ jobs:
       - name: Runtime
         run: |
           set -euo pipefail
-          curl -fsSL --retry 4 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
           python3 -m pip install --quiet --retries 4 numpy pillow
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with: { pattern: 'r01-*-ENC', path: '${{ runner.temp }}/enc' }
