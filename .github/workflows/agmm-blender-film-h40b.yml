@@ -915,7 +915,14 @@ jobs:
           E01N: ${{ needs.plan.outputs.e01n }}
         run: |
           set -euo pipefail
-          if [ "$PL" = none ] || [ -z "$PL" ]; then echo "plate: none asked (the pages draw the stand-in set)"; exit 0; fi
+          if [ "$PL" = none ] || [ -z "$PL" ]; then
+            if [ -f film/assets/plate/plate.json ]; then
+              echo "plate: the voice build's own ($(ls film/assets/plate | grep -c '^p[0-9]*\.jpg$' || true) frame(s) in assets/plate, e.g. ending=desk: the bdesk desk plate)"
+            else
+              echo "plate: none (no assets/plate: the pages draw the stand-in set)"
+            fi
+            exit 0
+          fi
           if [ "$PL" = render ]; then RID="${{ github.run_id }}"; PAT="plate-${{ inputs.label }}-*-ENC"; else RID="$PL"; PAT="plate-*-ENC"; fi
           # 10 Dec 2026: a plate that was asked for is REQUIRED. No silent fall-back to the stand-in set any more: three tries
           # with backoff, then the job fails if any frame the ending shows is missing or the foreman is timed to another voice
@@ -1267,7 +1274,7 @@ jobs:
                       motion.setdefault(f, {})["pop_first_frame"] = round(dd[f + 1], 2)
           for f, v in motion.items():
               per.setdefault(f, {}).update(v)
-          FLAGS = ("cam_inside", "intersect", "check_error", "static", "pop", "pop_first_frame")
+          FLAGS = ("cam_inside", "intersect", "check_error", "static", "pop", "pop_first_frame", "head_in_frame", "rail_in_frame", "check7_error")
           for f, x in per.items():
               x["flags"] = [k for k in FLAGS if k in x]
           json.dump({str(f): x for f, x in per.items()}, open("in/frame_flags.json", "w"))
@@ -1275,7 +1282,8 @@ jobs:
           for f in fr:
               x = per.get(f, {})
               a = {k: x[k] for k in FLAGS if k in x}
-              rows.append({"f": f, "shot": x.get("shot"), "cam": x.get("cam"), "s": x.get("s"), "d": round(dd.get(f, -1.0), 3), "view_hit": x.get("view_hit"), **a})
+              rows.append({"f": f, "shot": x.get("shot"), "cam": x.get("cam"), "s": x.get("s"), "d": round(dd.get(f, -1.0), 3), "view_hit": x.get("view_hit"),
+                           **{k: x[k] for k in ("heads", "rail_margin", "counter_px") if k in x}, **a})
           json.dump(rows, open("result/frames_check.json", "w"), indent=1)
           flagged = [r for r in rows if any(k in r for k in FLAGS)]
           st = {}
@@ -1289,6 +1297,18 @@ jobs:
           python3 "$P/post.py" allsheets in/frames result/sheets in/frame_flags.json "$FONT"
           # 1. title card, captions, giant numbers on the Blender frames (1080x1920)
           python3 "$P/post.py" overlay in/frames in/timings film/assets/timeline.json "$FONT" ov
+          cp ov/overlay_checks.json result/overlay_checks.json
+          python3 - <<'PYC'
+          import json
+          r = json.load(open("result/frames_check.json"))
+          hs = [x for x in r if x.get("shot") == "S05A"]
+          print("HEAD CHECK S05A: %d frames with a record, %d with a head seen %s" % (len([x for x in hs if "heads" in x]),
+                len([x for x in hs if x.get("head_in_frame")]), [x["f"] for x in hs if x.get("head_in_frame")][:40]))
+          for s in ("S08A", "S08B"):
+              m = [(x["rail_margin"], x["f"]) for x in r if x.get("shot") == s and x.get("rail_margin") is not None]
+              print("RAIL CHECK %s as rendered: %d frames, worst margin %s, in frame %s" % (s, len(m), min(m) if m else None,
+                    [x["f"] for x in r if x.get("shot") == s and x.get("rail_in_frame")][:40]))
+          PYC
           ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
           # 2. the Alfred ending: join its segments, normalise to the same encode
           for f in $(ls in/aseg/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > alist.txt
