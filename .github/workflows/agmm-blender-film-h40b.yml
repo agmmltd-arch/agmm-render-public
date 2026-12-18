@@ -1283,7 +1283,7 @@ jobs:
               x = per.get(f, {})
               a = {k: x[k] for k in FLAGS if k in x}
               rows.append({"f": f, "shot": x.get("shot"), "cam": x.get("cam"), "s": x.get("s"), "d": round(dd.get(f, -1.0), 3), "view_hit": x.get("view_hit"),
-                           **{k: x[k] for k in ("heads", "rail_margin", "counter_px") if k in x}, **a})
+                           **{k: x[k] for k in ("heads", "heads_people", "head_margin", "rail_margin", "counter_px") if k in x}, **a})
           json.dump(rows, open("result/frames_check.json", "w"), indent=1)
           flagged = [r for r in rows if any(k in r for k in FLAGS)]
           st = {}
@@ -1302,8 +1302,10 @@ jobs:
           import json
           r = json.load(open("result/frames_check.json"))
           hs = [x for x in r if x.get("shot") == "S05A"]
-          print("HEAD CHECK S05A: %d frames with a record, %d with a head seen %s" % (len([x for x in hs if "heads" in x]),
-                len([x for x in hs if x.get("head_in_frame")]), [x["f"] for x in hs if x.get("head_in_frame")][:40]))
+          hm = [(x["head_margin"], x["f"]) for x in hs if x.get("head_margin") is not None]
+          print("HEAD CHECK S05A: %d frames with a record (people counted %s), %d with a head seen %s, closest head margin above the frame %s" % (
+                len([x for x in hs if "heads" in x]), sorted(set(x.get("heads_people") for x in hs if "heads" in x)),
+                len([x for x in hs if x.get("head_in_frame")]), [x["f"] for x in hs if x.get("head_in_frame")][:40], min(hm) if hm else None))
           for s in ("S08A", "S08B"):
               m = [(x["rail_margin"], x["f"]) for x in r if x.get("shot") == s and x.get("rail_margin") is not None]
               print("RAIL CHECK %s as rendered: %d frames, worst margin %s, in frame %s" % (s, len(m), min(m) if m else None,
