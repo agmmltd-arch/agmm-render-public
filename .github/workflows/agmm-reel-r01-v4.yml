@@ -1,0 +1,277 @@
+name: AGMM reel R01 v4
+run-name: AGMM reel R01 v4 ${{ inputs.mode }} ${{ inputs.label }}
+# R01 Freefall v2 (18 Dec 2026): v1's route plus real product footage, a designed transition family, a camera and
+# transition sound design (MOTION-SPEC.md). Footage clips and the sfx are third-party files: they are NOT in this public
+# repo; every job fetches them quietly from the private asset branch with the existing read-only deploy key.
+# v1 notes: a deterministic page (reels/r01v4v2/film.html: window.film.frame(t) draws the whole 1080x1920 frame,
+# cards, captions, headline and the real WebGL Alfred) is captured frame by frame in headless Chromium with SwiftShader, in
+# parallel segments, then joined and muxed with the voice and the transition sounds (mix_audio.py, -14 LUFS; no Alfred noises in v2).
+# Privacy: the script text and the voice never enter this repo or a log. They come from the picked read's encrypted voice
+# pack (VOICEFREE_PASS; prep.py rebuilds the display text from its receipts and checks it against a sha256); every artifact between jobs is VOICEFREE_PASS encrypted,
+# and the deliverables are encrypted to the operator's key (the voice workflows' REKEY pattern). mode=smoke renders a few
+# frames with placeholder captions and no audio, to measure the runner cost.
+on:
+  workflow_dispatch:
+    inputs:
+      label: { description: short label, required: true }
+      mode: { description: 'film | smoke', required: false, default: film }
+      voice_run_id: { description: 'film: run id of the voice run whose encrypted pack holds the read and its word times', required: false, default: '' }
+      voice_artifact: { description: 'film: the picked read''s film pack artifact in that run, e.g. voicefree-chatterbox-R01r1At-<run>-ENC', required: false, default: '' }
+      segments: { description: parallel render jobs, required: false, default: '16' }
+      assets_ref: { description: 'private asset branch in agmm-video-render (footage clips + sfx)', required: false, default: 'adam/r01-v2-assets' }
+      ss: { description: Alfred supersampling on the home and close layouts, required: false, default: '1.75' }
+      smoke_frames: { description: 'smoke: frame list', required: false, default: '0,9,30,94,117,161,278,338,381,484,592,754,814,850,1111,1160,1221' }
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: agmm-reel-r01v4-${{ inputs.label }}
+  cancel-in-progress: false
+env:
+  FFURL: https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+jobs:
+  prep:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    outputs:
+      segs: ${{ steps.plan.outputs.segs }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, sparse-checkout: reels/r01v4 }
+      - name: Voice pack (decrypt on the runner)
+        if: inputs.mode == 'film'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
+          RID: ${{ inputs.voice_run_id }}
+          ART: ${{ inputs.voice_artifact }}
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing"; exit 1; }
+          [[ "$RID" =~ ^[0-9]+$ ]] || { echo "bad run id"; exit 1; }
+          gh run download "$RID" -R agmmltd-arch/agmm-render-public -n "$ART" -D "$RUNNER_TEMP/venc"
+          mkdir -p "$RUNNER_TEMP/pack"
+          f=$(find "$RUNNER_TEMP/venc" -name '*.enc' | head -1)
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$RUNNER_TEMP/pack"
+          rm -rf "$RUNNER_TEMP/venc"
+          echo "pack: $(ls "$RUNNER_TEMP/pack" | wc -l) files"
+      - name: ffmpeg
+        run: |
+          set -euo pipefail
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
+      - name: Timeline (numbers only in the log)
+        env: { MODE: '${{ inputs.mode }}' }
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prep"
+          if [ "$MODE" = smoke ]; then python3 reels/r01v4/prep.py --placeholder --out "$RUNNER_TEMP/prep"
+          else python3 reels/r01v4/prep.py --pack "$RUNNER_TEMP/pack" --out "$RUNNER_TEMP/prep"; fi
+          rm -rf "$RUNNER_TEMP/pack"
+      - name: Segments
+        id: plan
+        env: { NSEG: '${{ inputs.segments }}', MODE: '${{ inputs.mode }}', SMOKE: '${{ inputs.smoke_frames }}' }
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          tl = json.load(open(os.environ["RUNNER_TEMP"] + "/prep/timeline.json"))
+          n = tl["frames"]
+          if os.environ["MODE"] == "smoke":
+              print("segs=" + json.dumps(["smoke"]))
+          else:
+              k = max(1, min(20, int(os.environ["NSEG"])))
+              b = [round(i * n / k) for i in range(k + 1)]
+              print("segs=" + json.dumps([f"{b[i]}-{b[i+1]}" for i in range(k)]))
+          PY
+          cat "$GITHUB_OUTPUT"
+      - name: Encrypt the prep pack
+        env: { VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}' }
+        run: |
+          set -euo pipefail
+          [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing"; exit 1; }
+          tar -C "$RUNNER_TEMP/prep" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/prep.enc"
+          rm -rf "$RUNNER_TEMP/prep"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: 'r01v4-prep-ENC', path: '${{ runner.temp }}/prep.enc', retention-days: 3 }
+
+  render:
+    needs: prep
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seg: ${{ fromJSON(needs.prep.outputs.segs) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, sparse-checkout: reels/r01v4 }
+      - name: Runtime (ffmpeg, Node 22, playwright-core, chromium-headless-shell)
+        run: |
+          set -euo pipefail
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
+          curl -fsSL --retry 4 https://nodejs.org/dist/v22.12.0/node-v22.12.0-linux-x64.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/node-v22.12.0-linux-x64/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/node-v22.12.0-linux-x64/bin:$PATH"
+          cd reels/r01v4 && npm install --no-save --no-audit --no-fund --loglevel=error playwright-core@1.49.1
+          node node_modules/playwright-core/cli.js install chromium-headless-shell 2>&1 | tail -2
+          # Zodiak Italic (Fontshare, ITF FFL) is not redistributed in this repo: fetch the same file agmm.co.uk self-hosts, check its hash
+          curl -fsSL --retry 4 "https://cdn.fontshare.com/wf/YFLZBMMI3DYRSZHBNXVNB72OCINBINIT/AJUISU4RPSUOUSQPHGNMFKZ4M6TTQGWF/HUKQ64PZXOIVT5LHOHNUDCYHXBK5OR45.woff2" -o fonts/zodiak-italic.woff2
+          echo "63af701809888107dcb1d97912db01f713602b83f58b86a67ec404675f8ed0dd  fonts/zodiak-italic.woff2" | sha256sum -c -
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: 'r01v4-prep-ENC', path: '${{ runner.temp }}/penc' }
+      - name: Decrypt the prep pack into the film folder
+        env: { VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}' }
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/prep"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/penc/prep.enc" | tar -x -C "$RUNNER_TEMP/prep"
+          cp "$RUNNER_TEMP/prep/timeline.json" reels/r01v4/timeline.json
+      - name: Private assets (quiet fetch; footage clips and sfx never enter this public repo or its log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.assets_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "bad ref"; exit 1; }
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q "$RUNNER_TEMP/priv"
+          git -C "$RUNNER_TEMP/priv" remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          ok=0; for n in 1 2 3; do if git -C "$RUNNER_TEMP/priv" fetch -q --depth 1 origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private asset fetch failed"; rm -f "$K"; exit 1; }
+          git -C "$RUNNER_TEMP/priv" -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf "$RUNNER_TEMP/priv/.git"
+          echo "assets: $(find "$RUNNER_TEMP/priv/r01v2" -type f | wc -l) files"
+      - name: Footage frames (JPEG stills per clip, from the private clips)
+        run: |
+          set -euo pipefail
+          cd reels/r01v4
+          for c in "$RUNNER_TEMP"/priv/r01v2/clips/*.mp4; do n=$(basename "$c" .mp4); mkdir -p "footage/$n"; ffmpeg -nostdin -loglevel error -y -i "$c" -q:v 3 "footage/$n/%04d.jpg"; done
+          python3 -c "import json,os; d='footage'; json.dump({c: len([f for f in os.listdir(os.path.join(d,c)) if f.endswith('.jpg')]) for c in sorted(os.listdir(d)) if os.path.isdir(os.path.join(d,c))}, open(d+'/manifest.json','w')); print(open(d+'/manifest.json').read())"
+      - name: Render the segment
+        env: { SEG: '${{ matrix.seg }}', SS: '${{ inputs.ss }}', SMOKE: '${{ inputs.smoke_frames }}' }
+        run: |
+          set -euo pipefail
+          cd reels/r01v4
+          [[ "$SS" =~ ^[0-9.]+$ ]] || { echo "bad ss"; exit 1; }
+          (python3 -m http.server 8411 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 1
+          if [ "$SEG" = smoke ]; then A=0; B=0; export FRAMES="$SMOKE"; else A=${SEG%-*}; B=${SEG#*-}; fi
+          ok=0
+          for try in 1 2 3; do
+            if node render.mjs "http://127.0.0.1:8411/film.html?ss=$SS" "$A" "$B" "$RUNNER_TEMP/seg.mp4" > "$RUNNER_TEMP/render.log" 2>&1 \
+               && grep -q "^TIMING" "$RUNNER_TEMP/render.log" && ! grep -q "context_lost=true" "$RUNNER_TEMP/render.log"; then ok=1; break; fi
+            echo "attempt $try failed"; grep -v "^frame" "$RUNNER_TEMP/render.log" | tail -30; sleep 5
+          done
+          grep "^PAGE" "$RUNNER_TEMP/render.log" || true
+          [ "$ok" = 1 ] || exit 1
+          grep "^TIMING" "$RUNNER_TEMP/render.log"
+          grep "^frame" "$RUNNER_TEMP/render.log" | tail -3 || true
+          echo "$SEG" > "$RUNNER_TEMP/seg.txt"; grep "^TIMING" "$RUNNER_TEMP/render.log" >> "$RUNNER_TEMP/seg.txt"
+      - name: Encrypt the segment
+        env: { VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}', SEG: '${{ matrix.seg }}' }
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/up"; cp "$RUNNER_TEMP/seg.mp4" "$RUNNER_TEMP/seg.txt" "$RUNNER_TEMP/up/"
+          tar -C "$RUNNER_TEMP/up" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/seg.enc"
+          echo "NAME=r01v4-seg-$(echo "$SEG" | tr -c '0-9a-z\n' '_')-ENC" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: '${{ env.NAME }}', path: '${{ runner.temp }}/seg.enc', retention-days: 3 }
+
+  final:
+    needs: [prep, render]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: { persist-credentials: false, sparse-checkout: reels/r01v4 }
+      - name: Runtime
+        run: |
+          set -euo pipefail
+          # BtbN "latest" sometimes 404s while it rotates: retry, then fall back to Ubuntu's ffmpeg (libx264, AAC, ebur128 all present)
+          ok=0; for i in 1 2 3 4; do curl -fsSL --retry 3 "$FFURL" -o "$RUNNER_TEMP/ff.tar.xz" && tar -xJf "$RUNNER_TEMP/ff.tar.xz" -C "$RUNNER_TEMP" && ok=1 && break; sleep 15; done
+          if [ "$ok" = 1 ]; then echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"; else sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null; fi
+          python3 -m pip install --quiet --retries 4 numpy pillow
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { pattern: 'r01v4-*-ENC', path: '${{ runner.temp }}/enc' }
+      - name: Private assets (quiet fetch; sfx for the mix)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.assets_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "bad ref"; exit 1; }
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q "$RUNNER_TEMP/priv"
+          git -C "$RUNNER_TEMP/priv" remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          ok=0; for n in 1 2 3; do if git -C "$RUNNER_TEMP/priv" fetch -q --depth 1 origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private asset fetch failed"; rm -f "$K"; exit 1; }
+          git -C "$RUNNER_TEMP/priv" -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf "$RUNNER_TEMP/priv/.git"
+          echo "assets: $(find "$RUNNER_TEMP/priv/r01v2" -type f | wc -l) files"
+      - name: Decrypt, join, mix, mux
+        env: { VOICEFREE_PASS: '${{ secrets.VOICEFREE_PASS }}', MODE: '${{ inputs.mode }}' }
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/d"; O="$RUNNER_TEMP/deliver"; mkdir -p "$D/prep" "$O"
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$RUNNER_TEMP/enc/r01v4-prep-ENC/prep.enc" | tar -x -C "$D/prep"
+          for f in "$RUNNER_TEMP"/enc/r01v4-seg-*-ENC/seg.enc; do n=$(basename "$(dirname "$f")"); mkdir -p "$D/$n"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$D/$n"; done
+          cat "$D"/r01v4-seg-*/seg.txt | tee "$O/render_timing.txt"
+          python3 - "$D" > "$D/list.txt" <<'PY'
+          import glob, os, sys
+          segs = []
+          for p in glob.glob(sys.argv[1] + "/r01v4-seg-*/seg.txt"):
+              k = open(p).read().split("\n")[0]
+              segs.append((int(k.split("-")[0]) if "-" in k else 0, os.path.dirname(p) + "/seg.mp4"))
+          for _, p in sorted(segs): print(f"file '{p}'")
+          PY
+          ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i "$D/list.txt" -c copy "$D/picture.mp4"
+          cp "$D/prep/timeline.json" "$O/timeline.json"
+          if [ "$MODE" = smoke ]; then
+            ffmpeg -nostdin -y -loglevel error -i "$D/picture.mp4" "$O/smoke_%03d.png"
+          else
+            python3 reels/r01v4/mix_audio.py "$D/prep/timeline.json" "$D/prep/voice.wav" "$RUNNER_TEMP/priv/r01v2/sfx" "$D/audio"
+            cp "$D/audio/audio_report.json" "$D/audio/mix.wav" "$O/"
+            ffmpeg -nostdin -y -loglevel error -i "$D/picture.mp4" -i "$D/audio/mix.wav" -map 0:v -map 1:a \
+              -c:v libx264 -preset slow -crf 16 -pix_fmt yuv420p -profile:v high -r 30 -g 60 -c:a aac -b:a 192k -ar 48000 \
+              -shortest -movflags +faststart "$O/R01-v3.mp4"
+            ffmpeg -nostdin -y -loglevel error -i "$O/R01-v3.mp4" -vf scale=540:960 -c:v libx264 -crf 22 -preset medium -c:a aac -b:a 128k "$O/R01-v3-540.mp4"
+            python3 reels/r01v4/finish.py "$O/R01-v3.mp4" "$D/prep/timeline.json" "$O"
+            ffprobe -v error -show_entries stream=codec_name,width,height,r_frame_rate,sample_rate,channels:format=duration -of json "$O/R01-v3.mp4" > "$O/probe.json"
+            ffmpeg -nostdin -hide_banner -i "$O/R01-v3.mp4" -af ebur128=peak=true -f null - 2>&1 | tail -14 > "$O/ebur128.txt"
+            cat "$O/probe.json"; cat "$O/ebur128.txt"
+          fi
+          ls -la "$O"
+      - name: Encrypt the deliverables to the operator's key
+        if: always()
+        run: |
+          set -euo pipefail
+          [ -d "$RUNNER_TEMP/deliver" ] || exit 0
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C "$RUNNER_TEMP/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: { name: 'r01v4-${{ inputs.mode }}-${{ inputs.label }}-REKEY', path: '${{ runner.temp }}/rep', retention-days: 14, if-no-files-found: warn }
