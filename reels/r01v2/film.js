@@ -165,7 +165,7 @@ async function boot() {
         B.style.clipPath = `circle(${R}px at 540px 649px)`;
         const lk = A.querySelector('.lk');
         if (lk) { lk.style.transform = `scale(${1 + 6 * eio(p)})`; lk.style.opacity = 1 - clamp((p - 0.35) / 0.4, 0, 1); lk.style.filter = `blur(${14 * eio(p)}px)`; }
-        A.style.transform = `scale(${1 + 0.25 * eio(p)})`;
+        A.style.transform = `scale(${1 + 0.08 * eio(p)})`;
         let rg = document.getElementById('iris-ring');
         if (!rg) { rg = document.createElement('div'); rg.id = 'iris-ring'; rg.style.cssText = 'position:absolute;left:540px;top:649px;width:0;height:0;z-index:3'; rg.innerHTML = '<div style="position:absolute;border-radius:50%;border:8px solid #01b0cf;box-shadow:0 0 30px rgba(1,176,207,0.8), inset 0 0 30px rgba(1,176,207,0.6)"></div>'; scenesEl.appendChild(rg); }
         rg.style.display = 'block';
