@@ -1,0 +1,61 @@
+/* R01 v2 film: the approved style frames' look, raised to a premium render (MOTION-SPEC.md). Scene CSS lives in cards.js. */
+@font-face { font-family: "Inter"; src: url("fonts/InterVariable.woff2") format("woff2"); font-weight: 100 900; font-style: normal; }
+@font-face { font-family: "Zodiak"; src: url("fonts/zodiak-italic.woff2") format("woff2"); font-weight: 400; font-style: italic; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-400.woff2") format("woff2"); font-weight: 400; }
+@font-face { font-family: "JetBrains Mono"; src: url("fonts/JetBrainsMono-700.woff2") format("woff2"); font-weight: 700; }
+
+:root {
+  --ground: #f5f3ee; --card: #fbfaf6; --hair: #e3ded3; --ink: #13252e; --ink-2: #566870; --ink-4: #7d8b91;
+  --cyan: #01b0cf; --cyan-soft: #d6f1f6; --gold: #80642e; --gold-tint: #f5e6b8; --rust: #a8442a; --rust-tint: #f6e4dc;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: #2a2a2a; width: 1080px; height: 1920px; overflow: hidden; }
+body.view { transform-origin: 0 0; }
+#frame { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; overflow: hidden; background: var(--ground);
+  font-family: "Inter", system-ui, sans-serif; color: var(--ink); font-feature-settings: "cv11" 1; -webkit-font-smoothing: antialiased; }
+#world { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; transform-origin: 540px 760px; }
+#grid { position: absolute; left: -90px; top: -90px; width: 1260px; height: 2100px;
+  background-color: var(--ground);
+  background-image:
+    radial-gradient(ellipse 760px 620px at 630px 1640px, rgba(222, 215, 199, 0.62), rgba(222, 215, 199, 0) 100%),
+    radial-gradient(ellipse 900px 700px at 630px 700px, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0) 100%),
+    radial-gradient(circle at 12px 12px, rgba(19, 37, 46, 0.07) 1.7px, rgba(19, 37, 46, 0) 2.3px);
+  background-size: 1260px 2100px, 1260px 2100px, 24px 24px; }
+#dark { position: absolute; left: -90px; top: -90px; width: 1260px; height: 2100px; opacity: 0;
+  background: radial-gradient(ellipse 620px 760px at 630px 1060px, #3a2f1c 0%, #1a1710 55%, #0f0d09 100%); }
+#glow { position: absolute; left: 140px; top: 1120px; width: 800px; height: 760px; border-radius: 50%; opacity: 0.3;
+  background: radial-gradient(closest-side, rgba(1, 176, 207, 0.34), rgba(1, 176, 207, 0.10) 55%, rgba(1, 176, 207, 0) 100%); }
+#scenes { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; perspective: 1800px; perspective-origin: 540px 650px; }
+.scene { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; transform-origin: 540px 650px; transform-style: preserve-3d; display: none; }
+#alf { position: absolute; display: block; }
+#topw { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; }
+#over { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; }
+#grain { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; opacity: 0.05; mix-blend-mode: soft-light; pointer-events: none; }
+#svgf { position: absolute; width: 0; height: 0; }
+
+/* section title (per scene, words spring in when it changes) */
+.title { position: absolute; left: 75px; top: 192px; width: 930px; font-weight: 800; font-size: 60px; letter-spacing: -0.03em; line-height: 1.05; white-space: nowrap; }
+.title span { display: inline-block; }
+
+/* the viewer's question */
+.bubble { position: absolute; left: 75px; top: 150px; padding: 24px 36px 28px; border-radius: 34px; white-space: nowrap; transform-origin: 18% 100%;
+  background: linear-gradient(180deg, #ffffff, #f7fbfc); box-shadow: inset 0 0 0 3px var(--cyan), 0 18px 40px -14px rgba(1,150,178,0.45);
+  font-weight: 800; font-size: 60px; letter-spacing: -0.02em; line-height: 1; display: none; }
+.bubble::after { content: ""; position: absolute; left: 70px; bottom: -24px; width: 40px; height: 40px; background: #f7fbfc;
+  box-shadow: 3px 3px 0 0 var(--cyan); transform: rotate(45deg) skew(10deg, 10deg); border-radius: 0 0 8px 0; }
+
+/* close-up big line */
+.bigline { position: absolute; left: 75px; top: 170px; width: 930px; font-weight: 800; font-size: 88px; letter-spacing: -0.035em; line-height: 1;
+  white-space: nowrap; display: none; }
+.bigline span { display: inline-block; text-shadow: 0 0 18px var(--ground), 0 0 6px var(--ground); }
+.bigline.gold { top: 150px; font-size: 150px; letter-spacing: -0.045em; text-align: center; left: 0; width: 1080px; }
+.bigline.gold span { color: #e6c171; text-shadow: 0 0 40px rgba(230, 180, 90, 0.35), 0 2px 0 rgba(0,0,0,0.3); }
+
+/* captions (998 to 1152) */
+.caption { position: absolute; left: 65px; right: 65px; top: 1010px; height: 130px; display: flex; align-items: center; justify-content: center; gap: 0.26em;
+  font-weight: 800; font-size: 72px; letter-spacing: -0.02em; line-height: 1; color: var(--ink); white-space: nowrap; transform-origin: 50% 60%; }
+.caption .hl { font-feature-settings: "tnum" 1; background: var(--cyan); color: var(--ink); padding: 6px 16px 10px; border-radius: 10px; box-shadow: 0 10px 22px -10px rgba(1,150,178,0.7); }
+.caption.cu span:not(.hl) { text-shadow: 0 0 14px var(--ground), 0 0 5px var(--ground), 0 0 2px var(--ground); }
+.caption.cu { top: 1170px; }
+.caption.inv { color: #f5f3ee; }
+.caption.inv span:not(.hl) { text-shadow: 0 2px 12px rgba(0,0,0,0.6); }
