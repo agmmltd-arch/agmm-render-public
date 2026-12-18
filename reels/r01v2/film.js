@@ -10,7 +10,7 @@ const FPS = 30;
 
 // Alfred's place per layout (MOTION-SPEC 5): canvas box in frame px and the camera zoom
 const LAYOUT = {
-  home: { cx: 540, cy: 1545, w: 960, h: 960, zoom: 0.86, ss: SS, ty: 0 },
+  home: { cx: 540, cy: 1605, w: 960, h: 960, zoom: 0.84, ss: SS, ty: 0 },
   close: { cx: 540, cy: 640, w: 960, h: 960, zoom: 0.95, ss: SS, ty: 0 },
   closeup: { cx: 540, cy: 1130, w: 1080, h: 1920, zoom: 0.70, ss: 1, ty: 0.02 },
 };
@@ -293,7 +293,7 @@ async function boot() {
       cap.style.transform = `scale(${0.9 + 0.1 * spring(u)})`;
       cap.style.opacity = clamp(u * 5, 0, 1);
       const hl = cap.querySelector('.hl');
-      if (hl) hl.style.clipPath = `inset(0 ${(1 - expo(clamp(u * 1.6, 0, 1))) * 100}% 0 0 round 10px)`;
+      if (hl) hl.style.clipPath = `inset(0 ${(1 - expo(clamp(u * 3, 0, 1))) * 100}% 0 0 round 10px)`;
     }
 
     // ---- grain

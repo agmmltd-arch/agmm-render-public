@@ -380,7 +380,7 @@ const catchCard = {
 .catch { box-shadow: inset 0 1px 0 rgba(255,255,255,1), inset 0 0 0 1.5px #e6d7b2, 0 1px 2px rgba(19,37,46,0.07), 0 12px 28px -8px rgba(128,100,46,0.18), 0 50px 100px -30px rgba(19,37,46,0.26); }
 .catch .ct-row { position: absolute; left: 48px; right: 44px; display: flex; gap: 22px; align-items: flex-start; transform-origin: 0 50%; }
 .catch .ct-n { flex: none; width: 56px; height: 56px; border-radius: 50%; background: var(--gold-tint); color: var(--gold); display: flex; align-items: center; justify-content: center; font-weight: 900; font-size: 30px; margin-top: 0; }
-.catch .ct-t { font-weight: 800; font-size: 40px; line-height: 1.14; color: #a9b2b5; letter-spacing: -0.025em; }
+.catch .ct-t { font-weight: 800; font-size: 38px; line-height: 1.14; color: #a9b2b5; letter-spacing: -0.025em; }
 .catch .ct-row.cur .ct-t { color: var(--ink); }
 .catch .ct-row.cur .ct-n { background: var(--gold); color: #fbfaf6; box-shadow: 0 8px 18px -6px rgba(128,100,46,0.7); }
 .catch .ct-row.done .ct-t { color: var(--ink-2); }
@@ -400,7 +400,7 @@ const catchCard = {
       row.classList.toggle('cur', i === k); row.classList.toggle('done', i < k);
       const at = ev['r' + k];
       let s = 1;
-      if (i === k) s = 1.06 + 0.06 * (1 - spring((t - Math.max(at ?? te, te)) / 0.5));
+      if (i === k) s = 1.035 + 0.05 * (1 - spring((t - Math.max(at ?? te, te)) / 0.5));
       const base = row.style.transform || '';
       row.style.transform = base.replace(/ ?scale\([^)]*\)/g, '') + ` scale(${s})`;
       const ul = row.querySelector('.ct-ul');
