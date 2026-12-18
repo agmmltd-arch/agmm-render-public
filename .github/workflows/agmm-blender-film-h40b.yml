@@ -1105,7 +1105,7 @@ jobs:
               im.save("pv/f%04d.png" % f)
           print("previz frames", len(fr), "first", fr[:1], "last", fr[-1:])
           PY
-          F0=$(ls pv | head -1 | cut -c2-5)
+          F0=$(ls pv | sort | sed -n 1p | cut -c2-5)   # sed reads to the end: no SIGPIPE under pipefail
           ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number "$((10#$F0))" -i pv/f%04d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p result/previz.mp4
           ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets,width,height -of csv=p=0 result/previz.mp4 | sed 's/^/previz.mp4 /'
           python3 - <<'PY'
