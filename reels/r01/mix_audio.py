@@ -59,11 +59,11 @@ with wave.open(pre, "wb") as w:
     w.writeframes((pcm * 32767).astype("<i2").tobytes())
 
 # two-pass loudnorm to -14 LUFS, -1 dBTP
-r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", pre, "-af", "loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
+r = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", pre, "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"],
                    capture_output=True, text=True)
 j = json.loads(r.stderr[r.stderr.rindex("{"): r.stderr.rindex("}") + 1])
-af = (f"loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={j['input_i']}:measured_TP={j['input_tp']}:measured_LRA={j['input_lra']}:"
-      f"measured_thresh={j['input_thresh']}:offset={j['target_offset']}:linear=true,aresample=48000,pan=stereo|c0=c0|c1=c0")
+af = (f"pan=stereo|c0=c0|c1=c0,loudnorm=I=-14:TP=-1.5:LRA=11:measured_I={j['input_i']}:measured_TP={j['input_tp']}:measured_LRA={j['input_lra']}:"
+      f"measured_thresh={j['input_thresh']}:offset={j['target_offset']}:linear=true,aresample=48000")   # pan first: a mono mix copied to two channels measures 3 LU louder
 subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", pre, "-af", af, "-ar", "48000", "-c:a", "pcm_s16le",
                 os.path.join(out, "mix.wav")], check=True)
 json.dump({"loudnorm_pass1": j, "noises": report, "voice_len_s": round(len(voice) / SR, 3), "total_s": tl["total"]},

@@ -72,3 +72,4 @@ html, body { background: #2a2a2a; width: 1080px; height: 1920px; overflow: hidde
 }
 .caption .hl { font-feature-settings: "tnum" 1; background: var(--cyan); color: var(--ink); padding: 6px 16px 10px; border-radius: 6px; }
 .lay-closeup .caption span:not(.hl) { text-shadow: 0 0 14px var(--ground), 0 0 5px var(--ground), 0 0 2px var(--ground); }
+.lay-closeup .caption { top: 1170px; }

@@ -10,7 +10,7 @@ const SS = Number(qs.get('ss') || 2);          // Alfred supersampling on the ho
 const LAYOUT = {
   home: { cx: 540, cy: 1520, w: 760, h: 760, zoom: 0.76, ss: SS, ty: 0 },
   close: { cx: 540, cy: 690, w: 760, h: 760, zoom: 0.8, ss: SS, ty: 0 },
-  closeup: { cx: 540, cy: 960, w: 1080, h: 1920, zoom: 0.76, ss: 1, ty: 0.02 },
+  closeup: { cx: 540, cy: 1130, w: 1080, h: 1920, zoom: 0.70, ss: 1, ty: 0.02 },   // v1 render: crest ran under the big line; 0.70 and 170 px lower clears it
 };
 
 const eout = (x) => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);

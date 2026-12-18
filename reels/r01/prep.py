@@ -3,7 +3,7 @@
     python3 prep.py --pack DIR --out OUT          a decrypted voice pack (results.json, P*.tN.wav, .words.json, .receipt.json):
                                                   the paragraphs are joined in order, their word times offset, and the script
                                                   is the receipts' engine text turned back into the display spelling
-    python3 prep.py --words W.json --voice V.wav --script S --out OUT
+    python3 prep.py --words W.json --voice V.wav --script S --out OUT   (S = SCRIPT.md or the engine text)
     python3 prep.py --placeholder --out OUT       smoke test: placeholder words with the script's word counts, no voice
 """
 import argparse, hashlib, json, os, re, subprocess, sys
@@ -26,6 +26,47 @@ def to_display(t):
 
 def dur(p):
     return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p], capture_output=True, text=True, check=True).stdout)
+
+
+def snap_sentence_starts(sents, wt, wav):
+    """Whisper's sentence-start times disagree by up to 0.56 s between the per-paragraph pass and the whole-file pass, each
+    wrong in different places (checked against the waveform, 18 Dec). Snap each word that follows a sentence end, comma or colon to the speech onset
+    after the longest pause near it: 10 ms frames, pause = more than 30 dB under the read's 90th-percentile level."""
+    import array, math
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", wav, "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], capture_output=True, check=True).stdout
+    x = array.array("h"); x.frombytes(raw)
+    db = []
+    for i in range(0, len(x) - 160, 160):
+        seg = x[i:i + 320]
+        db.append(10 * math.log10(sum(v * v for v in seg) / len(seg) / 32768.0 ** 2 + 1e-12))
+    ref = sorted(db)[int(len(db) * 0.9)]
+    quiet = [v < ref - 30 for v in db]
+    flat = [w for sent in sents for w in sent]
+    out, moves = list(wt), []
+    for k in range(1, len(flat)):
+        if not flat[k - 1].endswith((".", ",", ":", "?", "!")):
+            continue                       # only words after a sentence end, comma or colon, where the read pauses
+        c = wt[k][0]
+        lo, hi = max(0, int((c - 0.6) * 100)), min(len(quiet), int((c + 0.6) * 100))
+        best, run0, bl = None, None, 0
+        for i in range(lo, hi + 1):
+            q = i < hi and quiet[i]
+            if q and run0 is None:
+                run0 = i
+            if not q and run0 is not None:
+                if i - run0 > bl:
+                    bl, best = i - run0, i
+                run0 = None
+        if best is not None and bl >= 12:
+            t = best / 100.0
+            if k + 1 < len(out) and t >= out[k + 1][0]:
+                continue
+            moves.append(round(t - c, 3))
+            out[k] = (t, max(out[k][1], t + 0.05))
+            if out[k - 1][1] > t:
+                out[k - 1] = (out[k - 1][0], max(out[k - 1][0] + 0.04, t - 0.01))
+    print("words after a pause snapped to speech onsets:", len(moves), "moves (s):", moves)
+    return out
 
 
 def words_of(path):
@@ -90,6 +131,7 @@ else:
         os.remove(voice_in)
     print(f"voice: first word at {s0:.3f} s, trimmed {cut:.3f} s")
     wt, ratio = M.align(sents, words)
+    wt = snap_sentence_starts(sents, wt, os.path.join(a.out, "voice.wav"))
     est = False
 tl = M.build(sents, wt, est, ratio)
 json.dump(tl, open(os.path.join(a.out, "timeline.json"), "w"), indent=1)
