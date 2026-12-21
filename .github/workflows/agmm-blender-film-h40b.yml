@@ -1085,7 +1085,7 @@ jobs:
           set -euo pipefail
           curl -fsSL --retry 4 https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz | tar -xJ -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/ffmpeg-master-latest-linux64-gpl/bin" >> "$GITHUB_PATH"
-          python3 -m pip install --quiet pillow numpy scipy
+          python3 -m pip install --quiet pillow numpy scipy pyloudnorm
           curl -fsSL --retry 4 -o "$RUNNER_TEMP/inter.zip" https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip
           mkdir -p "$RUNNER_TEMP/inter" && (cd "$RUNNER_TEMP/inter" && unzip -q ../inter.zip)
           F=$(find "$RUNNER_TEMP/inter" -name "Inter-ExtraBold.ttf" | head -1); [ -z "$F" ] && F=$(find "$RUNNER_TEMP/inter" -iname "*ExtraBold*.ttf" | head -1)
@@ -1353,6 +1353,23 @@ jobs:
           # 3. sound: CC0 effects stem for the Blender half, merged into the voice build's mix (voice, beds, Alfred cues)
           python3 "$P/sound.py" stem "$RUNNER_TEMP/sfxcache" "$PWD/sfx_stem.wav"
           python3 "$P/sound.py" merge film "$PWD/sfx_stem.wav" film/mix_blender.json
+          # d3 (21 Dec 2026): the effects bus (every non-voice clip) fitted far under the voice by measurement (sound.py fit:
+          # BS.1770 integrated loudness while the voice speaks, 3 s short-term windows), then the voice-only and effects-only
+          # stems are kept for the loudness report after the master. Numbers only in this log.
+          SPLIT() { python3 - "$1" <<'PYSPLIT'
+          import json, sys
+          m = json.load(open(sys.argv[1]))
+          for nm, keep in (("vo", lambda c: c.get("voice")), ("fx", lambda c: not c.get("voice"))):
+              d = dict(m); d["clips"] = [c for c in m["clips"] if keep(c)]
+              json.dump(d, open(sys.argv[1].replace(".json", "_%s.json" % nm), "w"), indent=1)
+          print("split: voice clips %d, effects clips %d" % (sum(1 for c in m["clips"] if c.get("voice")), sum(1 for c in m["clips"] if not c.get("voice"))))
+          PYSPLIT
+          }
+          SPLIT film/mix_blender.json
+          (cd film && python3 mix.py mix_blender_vo.json ../vo.wav && python3 mix.py mix_blender_fx.json ../fx.wav) > "$RUNNER_TEMP/mixs.log" 2>&1 || { echo "stem mix failed (log not printed)"; exit 1; }
+          python3 "$P/sound.py" fit film/mix_blender.json vo.wav fx.wav | tee result/fx_fit.txt
+          SPLIT film/mix_blender.json
+          (cd film && python3 mix.py mix_blender_fx.json ../fx.wav) >> "$RUNNER_TEMP/mixs.log" 2>&1 || { echo "stem mix failed (log not printed)"; exit 1; }
           (cd film && python3 mix.py mix_blender.json ../mix.wav > "$RUNNER_TEMP/mix.log" 2>&1) || { echo "mix.py failed (log not printed: voice clip text)"; exit 1; }
           LUFS() { ffmpeg -nostdin -i "$1" -af ebur128=peak=true -f null - 2>&1 | grep -E '^\s+I:' | tail -1 | awk '{print $2}'; }
           I1=$(LUFS mix.wav); G1=$(python3 -c "print(-14-($I1))")
@@ -1362,6 +1379,8 @@ jobs:
           # every picture frame (plain -shortest cut 2-6 frames off the end, a different number each run)
           ffmpeg -nostdin -y -loglevel error -i picture.mp4 -i m1.wav -map 0:v -map 1:a -c:v copy -af "volume=${G2}dB,alimiter=limit=0.84:attack=1:release=60:level=disabled,aresample=48000,apad" -c:a aac -b:a 256k -frames:v "$(cat result/picture_frames.txt)" -shortest -movflags +faststart result/FINAL.mp4
           ffmpeg -nostdin -i result/FINAL.mp4 -af ebur128=peak=true -f null - 2>&1 | grep -E "I:|Peak:|LRA:" | tail -4 | tee -a result/master.txt
+          # d3: voice and effects stems at the master's gain (G1 + G2; the limiter is left out), numbers only
+          python3 "$P/sound.py" measure film/mix_blender.json vo.wav fx.wav "$(python3 -c "print(($G1)+($G2))")" | tee result/loudness.txt || echo "LOUDNESS CHECK did not pass (see the numbers above)"
           ffprobe -v error -show_entries format=duration:stream=codec_name,width,height,r_frame_rate,nb_frames -of json result/FINAL.mp4 > result/final_probe.json
           cat result/final_probe.json
           # hard checks on the master (draft 4b): frame count = audio length, and the last frames are the held Alfred frame,
