@@ -1,0 +1,137 @@
+name: AGMM blender H42 proof
+run-name: H42 proof ${{ inputs.label }}
+# H42 (21 Dec 2026), from the H40B proof workflow (agmm-blender-h40b-proof.yml, not edited). Test pictures and short clips
+# rendered THROUGH THE FILM PATH: render.py with film.py's one shared clock and cameras, exactly as the film renders them
+# (the H40B proof.py with its own cameras is not used). No voice, no script text, no captions. Nothing renders on the Mac.
+on:
+  workflow_dispatch:
+    inputs:
+      private_commit: { description: 40-hex private commit, required: true }
+      label: { description: short label (module name and number), required: true }
+      frames: { description: 'film frames as render.py --frames: 0-N, 120,121, shot ids (S02 = every frame of it), mS02 / aS02 / zS02 (middle / first / last), every, E01 / mE01', required: true }
+      mods: { description: 'modules, empty = all that exist', required: false, default: '' }
+      res: { description: WxH, required: false, default: '540x960' }
+      samples: { description: Cycles samples, required: false, default: '48' }
+      chunks: { description: jobs, required: false, default: '2' }
+      mblur: { description: 1 = motion blur, required: false, default: '0' }
+      project_path: { description: folder, required: false, default: hailmary/H42/blender-film }
+      assets: { description: 'Poly Haven specs, space separated', required: false, default: '' }
+      opts: { description: 'extra render.py options as --name value pairs, e.g. --tlimit 0', required: false, default: '' }
+permissions: { contents: read }
+concurrency: { group: 'h42-proof-${{ inputs.label }}', cancel-in-progress: false }
+env: { BLV: 5.2.5, BLSHA: 6a93f1316ea794dec3027129fbc05f48b368184be25a8f993dd0301a6020a204 }
+jobs:
+  plan:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    runs-on: ubuntu-24.04
+    outputs: { items: '${{ steps.p.outputs.items }}' }
+    steps:
+      - id: p
+        env: { N: '${{ inputs.chunks }}' }
+        run: python3 -c "import json,os;n=max(1,min(20,int(os.environ['N'])));print('items='+json.dumps(list(range(n))))" >> "$GITHUB_OUTPUT"
+  render:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy: { fail-fast: false, max-parallel: 12, matrix: { c: '${{ fromJSON(needs.plan.outputs.items) }}' } }
+    steps:
+      - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
+        env:
+          DK: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+          REF: ${{ inputs.private_commit }}
+          SP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          # actions/checkout logs "HEAD is now at <sha> <commit subject>": a private commit subject can carry script
+          # words, so the private repo is fetched by hand, quietly, and only the short sha is printed
+          K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
+          export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
+          git init -q private
+          git -C private remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
+          git -C private sparse-checkout set "$SP"
+          ok=0; for n in 1 2 3; do if git -C private fetch -q --depth 1 --filter=blob:none origin "$REF" >/dev/null 2>&1; then ok=1; break; fi; sleep 5; done
+          [ "$ok" = 1 ] || { echo "private fetch of ${REF:0:12} failed"; rm -f "$K"; exit 1; }
+          git -C private -c advice.detachedHead=false checkout -q FETCH_HEAD >/dev/null 2>&1
+          rm -f "$K"; rm -rf private/.git
+          echo "private scripts at ${REF:0:12}: $(find "private/$SP" -type f | wc -l) files"
+      - name: Runner image id
+        run: echo "IMGV=${ImageOS:-x}-${ImageVersion:-x}" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with: { path: ~/blender-x, key: 'blender-${{ env.BLV }}-linux-x64-${{ env.BLSHA }}-unpacked-v2' }
+      - uses: actions/cache@v4
+        with: { path: ~/aptdebs, key: 'aptdebs-${{ env.IMGV }}-blender-libs-v1' }
+      - name: Blender (download once, sha256 check, unpack)
+        env:
+          FAST: 1
+        run: |
+          set -euo pipefail
+          t0=$(date +%s)
+          BX=~/blender-x/blender-$BLV-linux-x64/blender
+          tree() { (cd ~/blender-x && find "blender-$BLV-linux-x64" -type f ! -path '*/__pycache__/*' -printf '%P %s\n' | LC_ALL=C sort | sha256sum | cut -c1-64); }
+          if [ "$FAST" != 0 ] && [ -x "$BX" ] && [ "$(cat ~/blender-x/TARBALL_SHA256 2>/dev/null)" = "$BLSHA" ]; then
+            # every file name and size (Python's own __pycache__ aside: Blender writes it on first use) must be as when the cache
+            # was made from the checked tarball: else fail, never guess
+            [ "$(tree)" = "$(cat ~/blender-x/TREE_SHA256)" ] || { echo "BLENDER CACHE MISMATCH: the unpacked Blender differs from the tree made from tarball $BLSHA; dispatch with fastbuild=0"; exit 1; }
+            echo "BL=$BX" >> "$GITHUB_ENV"; echo "blender: unpacked cache (made from the tarball with sha256 $BLSHA, tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
+          else
+            mkdir -p ~/blender-dl; T=~/blender-dl/blender-$BLV-linux-x64.tar.xz
+            [ -f "$T" ] || curl -fsSL --retry 4 -o "$T" "https://download.blender.org/release/Blender5.2/blender-$BLV-linux-x64.tar.xz"
+            echo "$BLSHA  $T" | sha256sum -c -
+            if [ "$FAST" != 0 ]; then
+              rm -rf ~/blender-x; mkdir -p ~/blender-x; tar -xJf "$T" -C ~/blender-x; echo "$BLSHA" > ~/blender-x/TARBALL_SHA256
+              tree > ~/blender-x/TREE_SHA256; echo "blender: unpacked cache made (tree $(cut -c1-16 ~/blender-x/TREE_SHA256))"
+              echo "BL=$BX" >> "$GITHUB_ENV"
+            else
+              tar -xJf "$T" -C "$RUNNER_TEMP"
+              echo "BL=$RUNNER_TEMP/blender-$BLV-linux-x64/blender" >> "$GITHUB_ENV"
+            fi
+          fi
+          t1=$(date +%s)
+          PK="libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6 libice6"
+          miss() { for p in $PK; do dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || echo "$p"; done; }
+          M=$(miss | tr '\n' ' ')
+          if [ "$FAST" != 0 ] && [ -z "${M// /}" ]; then
+            echo "apt: all 9 libraries already installed, skipped"
+          elif [ "$FAST" != 0 ] && ls ~/aptdebs/*.deb >/dev/null 2>&1 && sudo dpkg -i ~/aptdebs/*.deb >/dev/null 2>&1 && [ -z "$(miss)" ]; then
+            echo "apt: $M installed from the cached .debs (this runner image's own apt download)"
+          else
+            echo "apt: missing $M"
+            dpkg-query -W -f='${binary:Package}=${Version}\n' | sort > "$RUNNER_TEMP/dpkg0"
+            for i in 1 2 3 4 5; do (sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $PK >/dev/null) && break; echo "apt retry $i"; sleep 20; [ $i = 5 ] && exit 1; done
+            if [ "$FAST" != 0 ] && [ -n "${M// /}" ]; then
+              # keep the .debs apt just installed for the next job on this runner image (actions/cache, key = image version)
+              rm -rf ~/aptdebs; mkdir -p ~/aptdebs
+              (cd ~/aptdebs && apt-get download $(dpkg-query -W -f='${binary:Package}=${Version}\n' | sort | comm -13 "$RUNNER_TEMP/dpkg0" -) >/dev/null 2>&1) || rm -rf ~/aptdebs
+              ls ~/aptdebs 2>/dev/null | sed 's/^/  cached /' || true
+            fi
+          fi
+          echo "SETUP_TIMING blender_s=$((t1 - t0)) apt_s=$(( $(date +%s) - t1 ))"
+          nproc; free -g; grep -m1 "model name" /proc/cpuinfo
+      - name: CC0 assets
+        env: { AS: '${{ inputs.assets }}', PP: '${{ inputs.project_path }}' }
+        run: |
+          set -euo pipefail
+          cd "private/$PP"; A="$AS $(python3 - <<'PY'
+          import ast, glob
+          s = set()
+          for f in glob.glob('b*.py'):
+              for n in ast.parse(open(f).read()).body:
+                  if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'ASSETS' for t in n.targets) and isinstance(n.value, (ast.List, ast.Tuple)): s |= set(ast.literal_eval(n.value))
+          print(' '.join(sorted(s)))
+          PY
+          )"; echo "assets: $A"; [ -z "${A// /}" ] || python3 fetch_polyhaven.py $A || echo "asset fetch incomplete"
+      - name: Render
+        env: { C: '${{ matrix.c }}', N: '${{ inputs.chunks }}', FR: '${{ inputs.frames }}', FILM_MODS: '${{ inputs.mods }}', R: '${{ inputs.res }}', SA: '${{ inputs.samples }}', MB: '${{ inputs.mblur }}', PP: '${{ inputs.project_path }}', OP: '${{ inputs.opts }}', MODE: proof }
+        run: |
+          set -euo pipefail; mkdir -p out
+          # opts: only "--name value" pairs of letters, digits, dot, minus (no shell text reaches the command line)
+          [[ -z "$OP" || "$OP" =~ ^(--[a-z]+\ [-A-Za-z0-9.]+\ ?)+$ ]] || { echo "opts refused"; exit 1; }
+          read -r -a OPA <<< "$OP"; echo "opts: ${OPA[*]:-none}"
+          [[ "$FR" =~ ^[A-Za-z0-9,-]+$ ]] || { echo "frames refused"; exit 1; }
+          python3 -m pip install --quiet --retries 4 numpy >/dev/null 2>&1 || true
+          python3 "private/$PP/film.py" selftest | tail -4 || true      # the shared clock's invariants (numbers only)
+          # the FILM PATH: render.py, film.py's clock and cameras, the same module stand-ins as a film run
+          "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- --frames "$FR" --res "$R" --samples "$SA" --mblur "$MB" --chunk "$C/$N" --outdir out --json "out/render-$C.json" ${OPA[@]+"${OPA[@]}"} 2>&1 | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tail -200
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: { name: 'h42-proof-${{ inputs.label }}-${{ matrix.c }}', path: out, retention-days: 7, if-no-files-found: warn }
