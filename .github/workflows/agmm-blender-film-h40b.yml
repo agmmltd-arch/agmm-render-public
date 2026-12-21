@@ -25,7 +25,7 @@ on:
       project_path: { description: folder inside that commit, required: false, default: hailmary/H40B/blender-film }
       label: { description: 'short label (bf-1 ..., or bf-s1 for stills)', required: true }
       mode: { description: 'stills | previz (every Blender frame, silent mp4, no captions) | film | check (plan + voice build only)', required: false, default: stills }
-      frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 / aS01 / zS01 (middle / first / last frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS05A,mS05B,mS06,mS07,mS08A,mS08B,mS09' }
+      frames: { description: 'film frames: 0-N, or shot ids S01,S02, or mS01 / aS01 / zS01 (middle / first / last frame of a shot)', required: false, default: 'mS01,mS02,mS03,mS05,mS06,mS07,mS08,mS09,mS09C' }
       res: { description: resolution WxH, required: false, default: '540x960' }
       samples: { description: Cycles samples (adaptive + OIDN), required: false, default: '32' }
       chunks: { description: render jobs, required: false, default: '4' }
