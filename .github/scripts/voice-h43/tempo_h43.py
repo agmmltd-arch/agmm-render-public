@@ -1,7 +1,7 @@
 """H43 voice: the pace evening of the R03 presenter recipe (voice-h19/tempo_h19.py, factors from each read), as voice-h40/tempo_h40r2.py: a
 paragraph is evened only when it is outside 172 to 212 words a minute, and never by more than 10 percent. The paragraphs that hold the
 spelled brand letters (the request's tempo_exempt) are left as performed, as in H40B.
-  tempo_h42.py PRIVATE_DIR FOLDER PACKS_DIR OUTDIR RUN_ID            PACKS_DIR holds the denoised packs"""
+  tempo_h43.py PRIVATE_DIR FOLDER PACKS_DIR OUTDIR RUN_ID            PACKS_DIR holds the denoised packs"""
 import sys, os, glob, json, pathlib, subprocess
 import common_h43 as C
 import tempo_h19 as T

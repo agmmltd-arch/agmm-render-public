@@ -2,7 +2,7 @@
 the word-for-word differences, how the checker wrote each proper name, words a minute per paragraph, and the per-word timing of the whole
 read for the film builders. Script text, transcripts and timings only go to OUTDIR/deliver (encrypted by the workflow); the log carries
 numbers only.
-  final_h42.py PRIVATE_DIR FOLDER OUTDIR RUN_ID           OUTDIR is the tempo step's OUTDIR"""
+  final_h43.py PRIVATE_DIR FOLDER OUTDIR RUN_ID           OUTDIR is the tempo step's OUTDIR"""
 import sys, os, json, pathlib, re
 import common_h43 as C
 import synth_h19 as H
