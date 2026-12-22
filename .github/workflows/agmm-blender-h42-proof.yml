@@ -120,6 +120,18 @@ jobs:
           print(' '.join(sorted(s)))
           PY
           )"; echo "assets: $A"; [ -z "${A// /}" ] || python3 fetch_polyhaven.py $A || echo "asset fetch incomplete"
+      - name: Ending pictures and character layer (runtime and screens; only when the project has them)
+        env: { PP: '${{ inputs.project_path }}', FR: '${{ inputs.frames }}' }
+        run: |
+          set -euo pipefail
+          [ -f "private/$PP/e01_ui.py" ] || { echo "no ending pictures in this project"; exit 0; }
+          case "$FR" in none) echo "not a Blender ending"; exit 0;; esac
+          python3 -m pip install --quiet --retries 4 pillow numpy playwright==1.49.1
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/inter.zip" https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip
+          mkdir -p "$RUNNER_TEMP/inter" && (cd "$RUNNER_TEMP/inter" && unzip -q -o ../inter.zip)
+          INTER_DIR="$RUNNER_TEMP/inter" python3 "private/$PP/e01_ui.py" --frames "$FR"
+          for i in 1 2 3; do python3 -m playwright install --with-deps chromium-headless-shell >/dev/null 2>&1 && break; echo "browser retry $i"; sleep 15; [ $i = 3 ] && exit 1; done
+          echo "E01_LAYER=1" >> "$GITHUB_ENV"
       - name: Render
         env: { C: '${{ matrix.c }}', N: '${{ inputs.chunks }}', FR: '${{ inputs.frames }}', FILM_MODS: '${{ inputs.mods }}', R: '${{ inputs.res }}', SA: '${{ inputs.samples }}', MB: '${{ inputs.mblur }}', PP: '${{ inputs.project_path }}', OP: '${{ inputs.opts }}', MODE: proof }
         run: |
@@ -132,6 +144,10 @@ jobs:
           python3 "private/$PP/film.py" selftest | tail -4 || true      # the shared clock's invariants (numbers only)
           # the FILM PATH: render.py, film.py's clock and cameras, the same module stand-ins as a film run
           "$BL" -b --python-exit-code 1 --python "private/$PP/render.py" -- --frames "$FR" --res "$R" --samples "$SA" --mblur "$MB" --chunk "$C/$N" --outdir out --json "out/render-$C.json" ${OPA[@]+"${OPA[@]}"} 2>&1 | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tail -200
+      - name: Character layer over the ending frames
+        if: env.E01_LAYER == '1'
+        env: { PP: '${{ inputs.project_path }}' }
+        run: python3 "private/$PP/e01_comp.py" --dir out --keep 1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: { name: 'h42-proof-${{ inputs.label }}-${{ matrix.c }}', path: out, retention-days: 7, if-no-files-found: warn }

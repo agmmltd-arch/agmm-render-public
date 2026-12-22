@@ -353,6 +353,20 @@ jobs:
           fi
           echo "FILM_ASSETS=$HOME/film-assets" >> "$GITHUB_ENV"
           du -sh ~/film-assets/3d/* || true
+      - name: Ending pictures and character layer (runtime and screens; only when the project has them)
+        env:
+          PP: ${{ inputs.project_path }}
+          FR: ${{ inputs.ending == 'blender' && format('{0}-1193', needs.plan.outputs.cutf) || 'none' }}
+        run: |
+          set -euo pipefail
+          [ -f "private/$PP/e01_ui.py" ] || { echo "no ending pictures in this project"; exit 0; }
+          case "$FR" in none) echo "not a Blender ending"; exit 0;; esac
+          python3 -m pip install --quiet --retries 4 pillow numpy playwright==1.49.1
+          curl -fsSL --retry 4 -o "$RUNNER_TEMP/inter.zip" https://github.com/rsms/inter/releases/download/v4.0/Inter-4.0.zip
+          mkdir -p "$RUNNER_TEMP/inter" && (cd "$RUNNER_TEMP/inter" && unzip -q -o ../inter.zip)
+          INTER_DIR="$RUNNER_TEMP/inter" python3 "private/$PP/e01_ui.py" --frames "$FR"
+          for i in 1 2 3; do python3 -m playwright install --with-deps chromium-headless-shell >/dev/null 2>&1 && break; echo "browser retry $i"; sleep 15; [ $i = 3 ] && exit 1; done
+          echo "E01_LAYER=1" >> "$GITHUB_ENV"
       - name: Render chunk ${{ matrix.item.chunk }}
         env:
           CI_: ${{ matrix.item.chunk }}
@@ -412,6 +426,10 @@ jobs:
             --json "out/render-$CI_.json" --mblur "$MB" --tlimit "$TL" 2>&1 \
             | grep -v -E "^(Fra:|Sample|Updating|Loading|Synchroniz|Rendering|Denois|Finished|Scene, Path)" | tee out/render-$CI_.log | tail -150
           ls out/frames | head -40
+      - name: Character layer over the ending frames
+        if: env.E01_LAYER == '1'
+        env: { PP: '${{ inputs.project_path }}' }
+        run: python3 "private/$PP/e01_comp.py" --dir out/frames
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
