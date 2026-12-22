@@ -5,6 +5,11 @@ run-name: AGMM blender film H43 ${{ inputs.mode }} ${{ inputs.label }}
 # cache key and concurrency group, the H40B-only head / rail / desk checks keyed on its shot ids are left inert (no H43 shot
 # matches them), the luma pass mark printed per frame, and in mode=stills an operator REKEY copy of the stills artifact
 # (ADDED; the film-mode ENC and REKEY steps are unchanged). H40B notes follow.
+# 22 Dec 2026 (ASSEMBLY, the H42 recipe): ending=blender. A01..A04 are rendered by render.py with every other Blender
+# frame (bending.py), so there is no voice build and no Alfred pages: the voice job lays the pack's takes back to back on
+# the committed timing.json (no old_commit), the render jobs render 0 .. ceil(total x 30) - 1, the alfred job is skipped
+# and assemble cuts the overlaid ending frames as the ending segment. Needs mode=film, retime=0, plate=none. Also: the
+# luma pass mark on every film frame (result/luma.txt, failures listed) and captioned every-frame sheets in the REKEY.
 # H40B "The Vasa" (17 Dec 2026), copied from the H19B film workflow (that file and the H30B / H03B ones are not
 # edited). Changes from H19B: names, defaults (H40B folders, the ten H40B shots, branch adam/h40b-voice), the asset cache
 # key, numpy in the plan job (film.py and shipclock.py use it), a run-once `sim` job that hands its .npz to every render
@@ -78,6 +83,7 @@ jobs:
       assets: ${{ steps.c.outputs.assets }}
       akey: ${{ steps.c.outputs.akey }}
       e01n: ${{ steps.c.outputs.e01n }}
+      needf: ${{ steps.c.outputs.needf }}
     steps:
       - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
         env:
@@ -118,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install --quiet --retries 4 numpy
-          python3 -c "import sys; sys.path.insert(0, 'private/$PP'); import film as F; print('cut=%.6f' % F.CUT_T); print('cutf=%d' % F.CUT_FRAME); print('e01n=%d' % F.E01_FRAMES)" | tee -a "$GITHUB_OUTPUT"
+          python3 -c "import math, sys; sys.path.insert(0, 'private/$PP'); import film as F; print('cut=%.6f' % F.CUT_T); print('cutf=%d' % F.CUT_FRAME); print('e01n=%d' % F.E01_FRAMES); print('needf=%d' % int(math.ceil(F.TOTAL_T * 30 - 1e-6)))" | tee -a "$GITHUB_OUTPUT"
           A=$(python3 "private/$PP/film.py" assets)
           echo "assets=$A" | tee -a "$GITHUB_OUTPUT"
           echo "akey=$(echo "$A" | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
@@ -368,10 +374,14 @@ jobs:
           CUTF: ${{ needs.plan.outputs.cutf }}
           FAST: ${{ inputs.fastbuild }}
           FILM_MODS: ${{ inputs.mods }}
+          EN: ${{ inputs.ending }}
+          NEEDF: ${{ needs.plan.outputs.needf }}
         run: |
           set -euo pipefail
           mkdir -p out/frames
-          if { [ "$MODE" = film ] || [ "$MODE" = previz ]; } && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then FR="0-$((CUTF - 1))"; fi
+          if { [ "$MODE" = film ] || [ "$MODE" = previz ]; } && [ "$FR" = "${FR#0-}" ] && echo "$FR" | grep -q "^mS"; then
+            if [ "$EN" = blender ] && [ "$MODE" = film ]; then FR="0-$((NEEDF - 1))"; else FR="0-$((CUTF - 1))"; fi
+          fi
           SIMF=""; [ -f sim/sim.npz ] && SIMF="sim/sim.npz"; export FILM_SIM="$SIMF"
           [ -d sim/flood ] && export FLOOD_CACHE="$GITHUB_WORKSPACE/sim/flood"
           CH="$CI_/$CN"
@@ -631,7 +641,12 @@ jobs:
           go=0
           if [ "${{ inputs.mode }}" = film ] || [ "${{ inputs.mode }}" = check ] || [ "${{ inputs.retime }}" = 1 ]; then go=1; fi
           if [ "$go" = 1 ]; then
-            [ -n "${{ inputs.old_commit }}" ] && [ -n "${{ inputs.voice_run_id }}" ] && [ -n "${{ inputs.voice_label }}" ] || { echo "film/check/retime need old_commit, voice_run_id and voice_label"; exit 1; }
+            [ -n "${{ inputs.voice_run_id }}" ] && [ -n "${{ inputs.voice_label }}" ] || { echo "film/check/retime need voice_run_id and voice_label"; exit 1; }
+            if [ "${{ inputs.ending }}" = blender ]; then
+              [ "${{ inputs.retime }}" = 0 ] && { [ "${{ inputs.plate }}" = none ] || [ -z "${{ inputs.plate }}" ]; } || { echo "ending=blender needs retime=0 and plate=none"; exit 1; }
+            else
+              [ -n "${{ inputs.old_commit }}" ] || { echo "ending=${{ inputs.ending }} needs old_commit"; exit 1; }
+            fi
           fi
           echo "go=$go" >> "$GITHUB_OUTPUT"; echo "voice build: $go (mode ${{ inputs.mode }}, retime ${{ inputs.retime }})"
       - name: Private scripts (quiet fetch; no commit message or file text reaches this public log)
@@ -649,7 +664,9 @@ jobs:
           # private/ = the voice build + Alfred ending (old_commit); blend/ = the Blender folder (private_commit: film.py)
           K="$RUNNER_TEMP/dk"; ( umask 077; printf '%s\n' "$DK" > "$K" )
           export GIT_SSH_COMMAND="ssh -i $K -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR"
-          for pair in "private|$REF|$SP" "blend|$REF2|$SP2"; do
+          PAIRS="private|$REF|$SP blend|$REF2|$SP2"
+          [ "${{ inputs.ending }}" = blender ] && PAIRS="blend|$REF2|$SP2"     # no voice build folder: film.py, mix.py only
+          for pair in $PAIRS; do
             IFS='|' read -r D R P <<< "$pair"
             git init -q "$D"
             git -C "$D" remote add origin git@github.com:agmmltd-arch/agmm-video-render.git
@@ -696,6 +713,51 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [ "$EN" = blender ]; then
+            # ending=blender (22 Dec 2026): no voice build. film/ = the voice takes back to back at the COMMITTED timing.json
+            # paragraph starts (film.py retime-read wrote them from this pack's take lengths), mix.json, SOUND-PLAN.json (the
+            # voice's measured loudness) and a minimal assets/timeline.json (total, the cut, the E01 beats) for sound.py.
+            # Numbers, keys and file counts only in this log.
+            TJ0="$GITHUB_WORKSPACE/blend/$PP/timing.json"
+            test -f "$TJ0" || { echo "ending=blender needs the committed timing.json"; exit 1; }
+            NR=$(find "$RUNNER_TEMP/voice" -name results.json | wc -l)
+            [ "$NR" = 1 ] || { echo "voice pack: $NR results.json files, expected 1"; exit 1; }
+            VD="$(dirname "$(find "$RUNNER_TEMP/voice" -name results.json)")"
+            mkdir -p film/voice film/assets
+            cp "blend/$PP/mix.py" film/mix.py
+            python3 - "$VD" "$TJ0" "blend/$PP" <<'PYB'
+          import glob, json, math, os, shutil, sys
+          vd, tj, bp = sys.argv[1:4]
+          sys.path.insert(0, bp)
+          os.environ["FILM_TIMING"] = tj
+          import film as F
+          res = json.load(open(os.path.join(vd, "results.json"))); T = json.load(open(tj))
+          assert T.get("voice_label") == os.environ["VLAB"], ("timing.json is for voice", T.get("voice_label"), "not", os.environ["VLAB"])
+          clips, spans = [], []
+          for tk in res["takes"]:
+              k = tk["key"]; w = sorted(glob.glob(os.path.join(vd, "%s.t%s*.wav" % (k, tk["take"]))))
+              assert len(w) == 1, (k, len(w))
+              dst = "voice/%s.wav" % k; shutil.copy(w[0], os.path.join("film", dst))
+              p = T["paragraphs"][k]; assert abs(float(p["dur"]) - float(tk["dur_s"])) < 0.002, (k, p["dur"], tk["dur_s"])
+              clips.append({"src": dst, "in": 0.0, "out": float(tk["dur_s"]), "at": float(p["at"]), "gain_db": 0.0, "pan": 0, "voice": True, "name": "voice_" + k})
+              spans.append([round(float(p["at"]), 3), round(float(p["at"]) + float(tk["dur_s"]), 3)])
+          end = max(b for a, b in spans)
+          assert abs(F.TOTAL_T - (end + F.END_HOLD)) < 0.01, (F.TOTAL_T, end)
+          json.dump({"duration": F.TOTAL_T, "clips": clips, "voice_spans": spans, "duck_db": -6}, open("film/mix.json", "w"), indent=1)
+          tl = {"total": F.TOTAL_T, "loop": 0, "ink_at": 1e9, "ending_mode": "blender",
+                "choreo": {"p": {"cut": F.CUT_T}, "t": {k: round(F.CUT_T + v, 4) for k, v in F.ENDING_T.items()}, "ending": F.ENDING_T}}
+          json.dump(tl, open("film/assets/timeline.json", "w"), indent=1)
+          print("VOICE (ending=blender): %d takes back to back, %s; voice ends %.3f s, total %.3f s, cut %.3f s (f%d)" % (
+                len(clips), " ".join("%s@%.3f" % (c["name"][6:], c["at"]) for c in clips), end, F.TOTAL_T, F.CUT_T, F.CUT_FRAME))
+          PYB
+            (cd film && python3 mix.py mix.json "$RUNNER_TEMP/vo0.wav" > /dev/null 2>&1) || { echo "voice-only mix failed"; exit 1; }
+            VL=$(ffmpeg -nostdin -i "$RUNNER_TEMP/vo0.wav" -af ebur128 -f null - 2>&1 | grep -E '^\s+I:' | tail -1 | awk '{print $2}')
+            echo "{\"voice_lufs\": $VL, \"ending_mode\": \"blender\"}" > film/SOUND-PLAN.json
+            echo "voice-only mix: $VL LUFS integrated"
+            echo "total=$(python3 -c "import json;print(json.load(open('film/assets/timeline.json'))['total'])")" >> "$GITHUB_OUTPUT"
+            FILM_TIMING="$TJ0" python3 "blend/$PP/film.py" | cut -c1-80      # the shot table, numbers and shot notes only
+            exit 0
+          fi
           cp -r "private/${{ inputs.old_path }}" film
           cd film
           # the build log holds script text: keep it off the public log (only its exit status and line count)
@@ -868,7 +930,7 @@ jobs:
   alfred:
     needs: [plan, voice, plate]
     # waits for the E01 plate (plate job; skipped when plate is none or a reused run id) so the pages render over it
-    if: ${{ !cancelled() && inputs.mode == 'film' && inputs.reuse_alfred_run == '' && needs.voice.result == 'success' && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && inputs.mode == 'film' && inputs.ending != 'blender' && inputs.reuse_alfred_run == '' && needs.voice.result == 'success' && needs.plan.result == 'success' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     strategy:
@@ -1077,7 +1139,9 @@ jobs:
           find inraw -name "render-*.log" -exec cp {} in/timings/ \; 2>/dev/null || true
           ls in/frames | wc -l
           if [ "${{ inputs.mode }}" = film ]; then
-            if [ -n "$RA" ]; then gh run download "$RA" -R "${{ github.repository }}" -p "aseg-*" -D araw; else gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "aseg-${{ inputs.label }}-*" -D araw; fi
+            mkdir -p araw
+            if [ "${{ inputs.ending }}" = blender ]; then echo "ending=blender: no Alfred segments (E01 is in the Blender frames)";
+            elif [ -n "$RA" ]; then gh run download "$RA" -R "${{ github.repository }}" -p "aseg-*" -D araw; else gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "aseg-${{ inputs.label }}-*" -D araw; fi
             mkdir -p in/aseg
             for e in $(find araw -name "aseg_*.enc"); do openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$e" | tar -x -C in/aseg; done
             find araw -name "aseg_*.mp4" -exec mv {} in/aseg/ \; ; find araw -name "atiming_*" -exec mv {} in/aseg/ \; ; rm -rf araw; ls -la in/aseg
@@ -1239,7 +1303,13 @@ jobs:
           mkdir -p result
           N=$(ls in/frames/f*.png | wc -l); echo "blender frames: $N"
           # 10 Dec 2026: frames reused from a run on another timing show the wrong shot once a cut moves; fail before the mix
+          if [ "${{ inputs.ending }}" = blender ]; then export FILM_NEEDF="${{ needs.plan.outputs.needf }}"; fi
           python3 "$P/film.py" frames-check in/frames in/timings || { echo "FRAMES CHECK failed: re-render (no reuse_frames_run) or fix base_frames_run"; exit 1; }
+          # H43 ASSEMBLY 22 Dec: the luma pass mark on EVERY Blender frame of the film (luma.py: mean >= 0.18, <= 15 % of
+          # pixels under 0.04), as rendered, before any overlay; frame ids and numbers only
+          LUMA_JSON=result/luma.json python3 "$P/luma.py" in/frames > result/luma.txt || true
+          tail -1 result/luma.txt
+          echo "LUMA FAILS: $(grep FAIL result/luma.txt | grep -v '^LUMA' | awk '{print $1}' | sed 's/[.]png//' | tr '\n' ' ')"
           # a draft renders below 1080: bring the Blender frames to 1080x1920 so overlays, the Alfred segments and the master match
           # 18 Dec 2026: frame by frame, so a patch run on a base run of another size (a smoke run over previz frames) works too
           python3 - <<'PYS'
@@ -1345,8 +1415,15 @@ jobs:
           PYC
           ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
           # 2. the Alfred ending: join its segments, normalise to the same encode
+          if [ "${{ inputs.ending }}" = blender ]; then
+            # ending=blender: the "ending" segment is the overlaid E01 frames CUTF .. NEEDF-1 (captions drawn by post.py)
+            NE=$(( ${{ needs.plan.outputs.needf }} - CUTF ))
+            ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number "$CUTF" -i ov/f%04d.png -frames:v "$NE" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred.mp4
+            echo "E01 from the Blender frames: $NE frames from f$CUTF"
+          else
           for f in $(ls in/aseg/aseg_*.mp4 | sort -V); do echo "file '$PWD/$f'"; done > alist.txt
           ffmpeg -nostdin -y -loglevel error -f concat -safe 0 -i alist.txt -an -vf "scale=1080:1920:flags=lanczos,fps=30" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv alfred.mp4
+          fi
           # H40B: no hand-off dissolve. E01 is locked off on S09's last pose (film.PLATE_CAM), the cut to the Alfred ending is
           # a straight cut from the cloth to the yellow note (SHOTS.md)
           # the film ENDS ON ALFRED (H19B 15 Dec rule): the Alfred ending runs to total - cut - loop and its LAST frame is held
@@ -1472,6 +1549,8 @@ jobs:
           print("ending sheets", len(glob.glob("enc/ending/*.jpg")), "from", len(fr), "frames")
           PY2
           cp film/assets/timeline.json enc/ending/timeline.json
+          # H43 ASSEMBLY: EVERY overlaid frame (captions and numbers drawn), 30 per sheet, ONLY into the encrypted bundle
+          python3 "$P/post.py" allsheets ov enc/capsheets - "$FONT" || echo "captioned sheets failed"
           rm -rf ends
           cp sfx_stem.wav.json result/sfx_stem_report.json
           # timeline.json / mix.json / the merge report / the Alfred logs carry script words: they stay out of this public
