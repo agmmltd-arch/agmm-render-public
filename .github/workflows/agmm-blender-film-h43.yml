@@ -4,7 +4,8 @@ run-name: AGMM blender film H43 ${{ inputs.mode }} ${{ inputs.label }}
 # edited). Changes from H40B: names, defaults (hailmary/H43 folders, the ten H43 shots, branch adam/h43-voice), the asset
 # cache key and concurrency group, the H40B-only head / rail / desk checks keyed on its shot ids are left inert (no H43 shot
 # matches them), the luma pass mark printed per frame, and in mode=stills an operator REKEY copy of the stills artifact
-# (ADDED; the film-mode ENC and REKEY steps are unchanged). H40B notes follow.
+# (ADDED; the film-mode ENC and REKEY steps are unchanged). H40B notes follow. (22 Dec: the inert H40B head / rail check
+# report is removed from the film step, as H42 did, to keep that step under the 21000-character expression limit.)
 # 22 Dec 2026 (ASSEMBLY, the H42 recipe): ending=blender. A01..A04 are rendered by render.py with every other Blender
 # frame (bending.py), so there is no voice build and no Alfred pages: the voice job lays the pack's takes back to back on
 # the committed timing.json (no old_commit), the render jobs render 0 .. ceil(total x 30) - 1, the alfred job is skipped
@@ -1292,6 +1293,18 @@ jobs:
           PY
           python3 "$P/post.py" allsheets in/frames result/sheets in/frame_flags.json "$FONT" || echo "allsheets failed"
           cp in/timings/*.log result/ 2>/dev/null || true
+      - name: Film - luma of every rendered frame (H43 ASSEMBLY; frame ids and numbers only)
+        if: inputs.mode == 'film'
+        env:
+          PP: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p result
+          # the luma pass mark on EVERY Blender frame of the film (luma.py: mean >= 0.18, <= 15 % of pixels under 0.04),
+          # as rendered, before any overlay
+          LUMA_JSON=result/luma.json python3 "private/$PP/luma.py" in/frames > result/luma.txt || true
+          tail -1 result/luma.txt
+          echo "LUMA FAILS: $(grep FAIL result/luma.txt | grep -v '^LUMA' | awk '{print $1}' | sed 's/[.]png//' | tr '\n' ' ')"
       - name: Film - sound stem, mix, overlays, join with the Alfred ending, master, sheets
         if: inputs.mode == 'film'
         env:
@@ -1305,11 +1318,6 @@ jobs:
           # 10 Dec 2026: frames reused from a run on another timing show the wrong shot once a cut moves; fail before the mix
           if [ "${{ inputs.ending }}" = blender ]; then export FILM_NEEDF="${{ needs.plan.outputs.needf }}"; fi
           python3 "$P/film.py" frames-check in/frames in/timings || { echo "FRAMES CHECK failed: re-render (no reuse_frames_run) or fix base_frames_run"; exit 1; }
-          # H43 ASSEMBLY 22 Dec: the luma pass mark on EVERY Blender frame of the film (luma.py: mean >= 0.18, <= 15 % of
-          # pixels under 0.04), as rendered, before any overlay; frame ids and numbers only
-          LUMA_JSON=result/luma.json python3 "$P/luma.py" in/frames > result/luma.txt || true
-          tail -1 result/luma.txt
-          echo "LUMA FAILS: $(grep FAIL result/luma.txt | grep -v '^LUMA' | awk '{print $1}' | sed 's/[.]png//' | tr '\n' ' ')"
           # a draft renders below 1080: bring the Blender frames to 1080x1920 so overlays, the Alfred segments and the master match
           # 18 Dec 2026: frame by frame, so a patch run on a base run of another size (a smoke run over previz frames) works too
           python3 - <<'PYS'
@@ -1400,19 +1408,6 @@ jobs:
           # 1. title card, captions, giant numbers on the Blender frames (1080x1920)
           python3 "$P/post.py" overlay in/frames in/timings film/assets/timeline.json "$FONT" ov
           cp ov/overlay_checks.json result/overlay_checks.json
-          python3 - <<'PYC'
-          import json
-          r = json.load(open("result/frames_check.json"))
-          hs = [x for x in r if x.get("shot") == "S05A"]
-          hm = [(x["head_margin"], x["f"]) for x in hs if x.get("head_margin") is not None]
-          print("HEAD CHECK S05A: %d frames with a record (people counted %s), %d with a head seen %s, closest head margin above the frame %s" % (
-                len([x for x in hs if "heads" in x]), sorted(set(x.get("heads_people") for x in hs if "heads" in x)),
-                len([x for x in hs if x.get("head_in_frame")]), [x["f"] for x in hs if x.get("head_in_frame")][:40], min(hm) if hm else None))
-          for s in ("S08A", "S08B"):
-              m = [(x["rail_margin"], x["f"]) for x in r if x.get("shot") == s and x.get("rail_margin") is not None]
-              print("RAIL CHECK %s as rendered: %d frames, worst margin %s, in frame %s" % (s, len(m), min(m) if m else None,
-                    [x["f"] for x in r if x.get("shot") == s and x.get("rail_in_frame")][:40]))
-          PYC
           ffmpeg -nostdin -y -loglevel error -framerate 30 -start_number 0 -i ov/f%04d.png -frames:v "$CUTF" -c:v libx264 -preset slow -crf 15 -pix_fmt yuv420p -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv blender.mp4
           # 2. the Alfred ending: join its segments, normalise to the same encode
           if [ "${{ inputs.ending }}" = blender ]; then
