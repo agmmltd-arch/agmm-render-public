@@ -1066,7 +1066,7 @@ jobs:
           else
             gh run download "${{ github.run_id }}" -R "${{ github.repository }}" -p "frames-${{ inputs.label }}-*" -D inraw || true
           fi
-          find inraw -name "f*.png" -exec mv -f {} in/frames/ \; 2>/dev/null || true
+          find inraw \( -name "f*.png" -o -name "heat*.png" \) -exec mv -f {} in/frames/ \; 2>/dev/null || true
           find inraw -name "render-*.json" -exec cp {} in/timings/ \; 2>/dev/null || true
           find inraw -name "render-*.log" -exec cp {} in/timings/ \; 2>/dev/null || true
           ls in/frames | wc -l
