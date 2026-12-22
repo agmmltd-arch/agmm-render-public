@@ -131,6 +131,20 @@ jobs:
           echo "akey=$(echo "$A" | sha256sum | cut -c1-16)" | tee -a "$GITHUB_OUTPUT"
           python3 "private/$PP/film.py"     # the shot table (numbers and shot descriptions only, no script text)
           python3 "private/$PP/film.py" selftest   # the story clock's invariants (numbers only); fails the run
+      - name: ambientCG scans (4 CC0 zips, fetched once and cached; some runners cannot reach that host at all)
+        id: acg
+        uses: actions/cache@v4
+        with: { path: ~/acg-zips, key: h43-acg-zips-v1 }
+      - name: ambientCG scans, first fetch
+        if: steps.acg.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p ~/acg-zips
+          for a in Leaf001 Leaf003 Leaking012A Leaking013A; do
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 20 -A "agmm-hailmary/1.0" -o ~/acg-zips/$a.zip "https://ambientcg.com/get?file=${a}_1K-JPG.zip"
+            python3 -c "import sys,zipfile; assert zipfile.ZipFile(sys.argv[1]).testzip() is None" ~/acg-zips/$a.zip
+          done
+          ls -la ~/acg-zips
       - id: p
         env:
           CHUNKS: ${{ inputs.chunks }}
@@ -346,6 +360,9 @@ jobs:
         with:
           name: sim-${{ inputs.label }}
           path: sim
+      - name: ambientCG scans (from the plan job's cache; missing = this job stops, never stand-ins)
+        uses: actions/cache/restore@v4
+        with: { path: ~/acg-zips, key: h43-acg-zips-v1, fail-on-cache-miss: true }
       - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
         env:
           PP: ${{ inputs.project_path }}
@@ -355,10 +372,13 @@ jobs:
           D="private/$PP"
           mkdir -p ~/film-assets/3d
           if [ ! -f ~/film-assets/3d/READY ]; then
-            (cd "$D" && python3 fetch_polyhaven.py $AS) || echo "asset fetch incomplete (builders fall back)"
+            # FINAL: every asset or no frames (a chunk with stand-in textures would flicker against its neighbours)
+            for k in 1 2 3; do (cd "$D" && python3 fetch_polyhaven.py $AS) > ph.log 2>&1 || true; grep -E "FAIL|fail|assets" ph.log || true; grep -qiE "^(FAIL|model fail)" ph.log || break; sleep 30; done
+            grep -q "^poly haven assets" ph.log && ! grep -qiE "^(FAIL|model fail)" ph.log || { echo "asset fetch incomplete: stopping"; exit 1; }
             [ -d "$D/assets/3d" ] && cp -r "$D/assets/3d/." ~/film-assets/3d/
             touch ~/film-assets/3d/READY
           fi
+          for z in ~/acg-zips/*.zip; do a=$(basename "$z" .zip); mkdir -p ~/film-assets/acg/$a; cp "$z" ~/film-assets/acg/$a/; done
           echo "FILM_ASSETS=$HOME/film-assets" >> "$GITHUB_ENV"
           du -sh ~/film-assets/3d/* || true
       - name: Render chunk ${{ matrix.item.chunk }}
@@ -550,6 +570,9 @@ jobs:
         with:
           name: sim-${{ inputs.label }}
           path: sim
+      - name: ambientCG scans (from the plan job's cache; missing = this job stops, never stand-ins)
+        uses: actions/cache/restore@v4
+        with: { path: ~/acg-zips, key: h43-acg-zips-v1, fail-on-cache-miss: true }
       - name: CC0 assets (Poly Haven, film.ASSETS), cached between jobs
         env:
           PP: ${{ inputs.project_path }}
@@ -559,10 +582,13 @@ jobs:
           D="private/$PP"
           mkdir -p ~/film-assets/3d
           if [ ! -f ~/film-assets/3d/READY ]; then
-            (cd "$D" && python3 fetch_polyhaven.py $AS) || echo "asset fetch incomplete (builders fall back)"
+            # FINAL: every asset or no frames (a chunk with stand-in textures would flicker against its neighbours)
+            for k in 1 2 3; do (cd "$D" && python3 fetch_polyhaven.py $AS) > ph.log 2>&1 || true; grep -E "FAIL|fail|assets" ph.log || true; grep -qiE "^(FAIL|model fail)" ph.log || break; sleep 30; done
+            grep -q "^poly haven assets" ph.log && ! grep -qiE "^(FAIL|model fail)" ph.log || { echo "asset fetch incomplete: stopping"; exit 1; }
             [ -d "$D/assets/3d" ] && cp -r "$D/assets/3d/." ~/film-assets/3d/
             touch ~/film-assets/3d/READY
           fi
+          for z in ~/acg-zips/*.zip; do a=$(basename "$z" .zip); mkdir -p ~/film-assets/acg/$a; cp "$z" ~/film-assets/acg/$a/; done
           echo "FILM_ASSETS=$HOME/film-assets" >> "$GITHUB_ENV"
       - name: Render plate chunk ${{ matrix.item.chunk }} (E01)
         env:
