@@ -41,7 +41,7 @@ on:
       alfred_segs: { description: parallel segments for the Alfred ending, required: false, default: '4' }
       reuse_frames_run: { description: 'run id of an earlier film run whose Blender frames to reuse (mix/post only)', required: false, default: '' }
       reuse_alfred_run: { description: 'run id of an earlier film run whose Alfred segments to reuse', required: false, default: '' }
-      base_frames_run: { description: 'run id whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
+      base_frames_run: { description: 'run id (or a comma list, later runs on top) whose Blender frames to start from; this run then renders only the frames listed in frames (patch run)', required: false, default: '' }
       plate: { description: 'film: the ending background plate E01 (render.py: camera E01, the desk plate) for the Alfred pages: render (this run renders it in the plate job) | none | <run id> (reuse that run''s plate). Default none until the lead switches it on', required: false, default: 'none' }
       plate_chunks: { description: 'film: render jobs for the E01 plate (450 frames, or timing e01_frames)', required: false, default: '15' }
       retime: { description: '1 = every timing follows THIS voice pack (film.py retime in the voice job: shots, dissolves, counters, sound cues, the ending beats and the plate length); 0 = the committed timing.json', required: false, default: '0' }
@@ -1135,9 +1135,14 @@ jobs:
           mkdir -p in in/frames in/timings
           if [ -n "$BASE" ]; then
             # patch run: every frame from the base run first, then this run's re-rendered frames on top
-            gh run download "$BASE" -R "${{ github.repository }}" -p "frames-*" -D inbase
-            find inbase \( -name "f*.png" -o -name "heat*.png" \) -exec mv {} in/frames/ \;
-            for j in $(find inbase -name "render-*.json"); do cp "$j" "in/timings/base-$(basename "$j")"; done
+            # a comma list of runs is laid in order, each on top of the one before
+            bn=0
+            for B in ${BASE//,/ }; do
+              bn=$((bn + 1)); rm -rf inbase
+              gh run download "$B" -R "${{ github.repository }}" -p "frames-*" -D inbase
+              find inbase \( -name "f*.png" -o -name "heat*.png" \) -exec mv -f {} in/frames/ \;
+              for j in $(find inbase -name "render-*.json"); do cp "$j" "in/timings/base-$bn-$(basename "$j")"; done
+            done
             echo "base frames: $(ls in/frames | wc -l)"
           fi
           if [ -n "$REUSE" ]; then
