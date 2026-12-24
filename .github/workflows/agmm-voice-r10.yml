@@ -2,17 +2,17 @@ name: agmm voice r10
 run-name: agmm voice r10
 on:
   push:
-    branches: [adam/r10-voice]
+    branches: [adam/r10-voice-r2]
     paths: ['.github/workflows/agmm-voice-r10.yml']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: agmm-voice-r10
+  group: agmm-voice-r10-r2
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: 3f705a2b8647063f1cd5861912f69c731e0eb419
-  FOLDER: reel/R10/voice-r1
+  PRIVATE_COMMIT: 93d82d41dc9a75bec9d9719fb36f8a1d927d2041
+  FOLDER: reel/R10/voice-r2
   SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
   VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
@@ -60,7 +60,7 @@ jobs:
           tar -C "$RUNNER_TEMP/out" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/shard.enc"; rm -rf "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
-        with: {name: 'r10r1-shard-${{ matrix.shard }}-ENC', path: '${{ runner.temp }}/shard.enc', retention-days: 14, if-no-files-found: warn}
+        with: {name: 'r10r2-shard-${{ matrix.shard }}-ENC', path: '${{ runner.temp }}/shard.enc', retention-days: 14, if-no-files-found: warn}
   assemble:
     needs: synth
     if: ${{ !cancelled() && github.repository == 'agmmltd-arch/agmm-render-public' }}
@@ -87,7 +87,7 @@ jobs:
           VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
         run: |
           set -euo pipefail
-          gh run download "${{ github.run_id }}" -R agmmltd-arch/agmm-render-public -p 'r10r1-shard-*' -D "$RUNNER_TEMP/senc"
+          gh run download "${{ github.run_id }}" -R agmmltd-arch/agmm-render-public -p 'r10r2-shard-*' -D "$RUNNER_TEMP/senc"
           for f in "$RUNNER_TEMP"/senc/*/shard.enc; do d="$RUNNER_TEMP/s/$(basename "$(dirname "$f")")"; mkdir -p "$d"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$d"; done
           echo "shards: $(ls "$RUNNER_TEMP/s" | wc -l)"
       - name: Pick one whole pass per config, narration and pack, check (ids and numbers only)
@@ -97,13 +97,13 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
-          for o in A B C; do p="$RUNNER_TEMP/asm/packs/R10r1$o-${{ github.run_id }}"; [ -f "$p/results.json" ] || { echo "no pack $o"; continue; }; mkdir -p "$RUNNER_TEMP/up/$o"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/$o/synth-pack.enc"; echo "pack $o: $(ls "$p" | wc -l) files"; done
+          for o in A B C; do p="$RUNNER_TEMP/asm/packs/R10r2$o-${{ github.run_id }}"; [ -f "$p/results.json" ] || { echo "no pack $o"; continue; }; mkdir -p "$RUNNER_TEMP/up/$o"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/$o/synth-pack.enc"; echo "pack $o: $(ls "$p" | wc -l) files"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-R10r1A-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/A/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
+        with: {name: 'voicefree-chatterbox-R10r2A-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/A/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-R10r1B-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/B/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
+        with: {name: 'voicefree-chatterbox-R10r2B-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/B/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-R10r1C-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/C/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
+        with: {name: 'voicefree-chatterbox-R10r2C-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/C/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - name: Encrypt the deliverables to the operator's key
         if: always()
         run: |
@@ -162,7 +162,7 @@ jobs:
           VOICEFREE_PASS: ${{ secrets.VOICEFREE_PASS }}
         run: |
           set -euo pipefail
-          gh run download "${{ github.run_id }}" -R agmmltd-arch/agmm-render-public -p 'voicefree-chatterbox-R10r1?-*-ENC' -D "$RUNNER_TEMP/penc"
+          gh run download "${{ github.run_id }}" -R agmmltd-arch/agmm-render-public -p 'voicefree-chatterbox-R10r2?-*-ENC' -D "$RUNNER_TEMP/penc"
           for f in "$RUNNER_TEMP"/penc/*/synth-pack.enc; do d="$RUNNER_TEMP/packs/$(basename "$(dirname "$f")")"; mkdir -p "$d"; openssl enc -d -aes-256-cbc -pbkdf2 -pass env:VOICEFREE_PASS -in "$f" | tar -x -C "$d"; done
           echo "packs: $(ls "$RUNNER_TEMP/packs" | wc -l)"
       - name: Denoise moderate, check (numbers only)
@@ -174,13 +174,13 @@ jobs:
         run: |
           set -euo pipefail
           [ -n "$VOICEFREE_PASS" ] || { echo "VOICEFREE_PASS missing: refusing to upload"; exit 1; }
-          for o in A B C; do p="$RUNNER_TEMP/asm/packs/R10r1${o}t-${{ github.run_id }}"; [ -f "$p/results.json" ] || { echo "no pack $o"; continue; }; mkdir -p "$RUNNER_TEMP/up/$o"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/$o/synth-pack.enc"; echo "pack $o: $(ls "$p" | wc -l) files"; done
+          for o in A B C; do p="$RUNNER_TEMP/asm/packs/R10r2${o}t-${{ github.run_id }}"; [ -f "$p/results.json" ] || { echo "no pack $o"; continue; }; mkdir -p "$RUNNER_TEMP/up/$o"; tar -C "$p" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:VOICEFREE_PASS -out "$RUNNER_TEMP/up/$o/synth-pack.enc"; echo "pack $o: $(ls "$p" | wc -l) files"; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-R10r1At-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/A/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
+        with: {name: 'voicefree-chatterbox-R10r2At-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/A/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-R10r1Bt-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/B/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
+        with: {name: 'voicefree-chatterbox-R10r2Bt-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/B/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with: {name: 'voicefree-chatterbox-R10r1Ct-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/C/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
+        with: {name: 'voicefree-chatterbox-R10r2Ct-${{ github.run_id }}-ENC', path: '${{ runner.temp }}/up/C/synth-pack.enc', retention-days: 30, if-no-files-found: warn}
       - name: Encrypt the deliverables to the operator's key
         if: always()
         run: |
