@@ -10,7 +10,7 @@ for rj in sorted(glob.glob(os.path.join(packs, "*m-" + run, "results.json"))):
     for t in res["takes"]:
         w = t.get("span_wpm")
         f[t["key"]] = 1.0 if not w else round(min(1.10, max(0.90, min(212.0, max(172.0, w)) / w)), 4)
-    T.FACTORS = f; T.LABEL = "R10r2%st" % o; sub = out / ("t" + o)
+    T.FACTORS = f; T.LABEL = "R10r3%st" % o; sub = out / ("t" + o)
     T.main(os.path.dirname(rj), sub, run)
     src = sub / "deliver" / "H19B-voice-final.wav"; dst = out / "deliver" / ("R10-read-%s.mp3" % o)
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(src), "-af", "loudnorm=I=-17:TP=-1.5:LRA=11", "-ar", "48000", "-b:a", "192k", str(dst)], check=True)
