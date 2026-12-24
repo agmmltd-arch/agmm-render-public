@@ -8,11 +8,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: agmm-voice-r10-r4
+  group: agmm-voice-r10-r5
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: 7c8fa91f8c9d51f8447bb633e5513395e248d478
-  FOLDER: reel/R10/voice-r4
+  PRIVATE_COMMIT: 6837b6eac6b2dd02ea9a221388102cee3f2c9c2b
+  FOLDER: reel/R10/voice-r5
   SAMREF: reel/R10/voice-r3/ref
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
   VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
@@ -126,7 +126,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rep"
           openssl rand -out "$RUNNER_TEMP/k.bin" 32
           openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
-          cp -r "$RUNNER_TEMP/asm/packs" "$RUNNER_TEMP/asm/deliver/pack"
+          if [ -d "$RUNNER_TEMP/asm/packs" ]; then cp -r "$RUNNER_TEMP/asm/packs" "$RUNNER_TEMP/asm/deliver/pack"; fi
           tar -C "$RUNNER_TEMP/asm/deliver" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
           rm -f "$RUNNER_TEMP/k.bin"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -134,7 +134,7 @@ jobs:
         with: {name: voice-r10-asm-REKEY, path: '${{ runner.temp }}/rep', retention-days: 14, if-no-files-found: warn}
   denoise:
     needs: assemble
-    if: ${{ !cancelled() && github.repository == 'agmmltd-arch/agmm-render-public' }}
+    if: ${{ false && github.repository == 'agmmltd-arch/agmm-render-public' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: {PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1'}

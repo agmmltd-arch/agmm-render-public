@@ -57,5 +57,6 @@ if sys.argv[1] == "synth":
     use_prompts(pathlib.Path(sys.argv[2]), sys.argv[3])
     R4.R5.synth_mode(pathlib.Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), pathlib.Path(sys.argv[6]))
 else:
-    R4.assemble_mode(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], pathlib.Path(sys.argv[5]), sys.argv[6])
+    if "P1" in json.load(open(pathlib.Path(sys.argv[2]) / sys.argv[3] / "request.json"))["units"][0]["keys"]:   # a part-script run only hands over its takes
+        R4.assemble_mode(pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], pathlib.Path(sys.argv[5]), sys.argv[6])
     keep_all(sys.argv[4], pathlib.Path(sys.argv[5]))
