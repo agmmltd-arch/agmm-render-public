@@ -13,6 +13,8 @@ FOLDS = [
     (r"(?<![\d.])47(?!\d|\.\d)|forty[\s\-]*seven", " fortyseven "),
     (r"(?<![\d.])57(?!\d|\.\d)|fifty[\s\-]*seven", " fiftyseven "),
     (r"(?<![\d.])10(?!\d|\.\d)|(?<![a-z])ten(?![a-z])", " ten "),
+    (r"(?<![\d.])24(?!\d|\.\d)|twenty[\s\-]*four", " twentyfour "),
+    (r"(?<![\d.])5(?!\d|\.\d)", " five "),
     (r"number[\s\-]*(?:one|1)|#\s*1", " number one "),
     (r"it\s*['’]\s*s(?![a-z])|it is", " its "),
     (r"was\s*n\s*['’]?\s*t|was not", " wasnt "),
