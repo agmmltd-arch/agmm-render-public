@@ -11,7 +11,7 @@ concurrency:
   group: agmm-voice-r09
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: e9b4290b3db1d51fb402806841ad5c40e3f8b1a9
+  PRIVATE_COMMIT: e6729bb0a13b48e5bc33f16bd0c540b3684fc61d
   FOLDER: reel/R09/voice-r2
   SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
