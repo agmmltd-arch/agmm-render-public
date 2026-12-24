@@ -1,5 +1,5 @@
 """R09 round 2, performed reads. Same engine and checks as round 1; only the pick differs. Earlier rounds marked a read down for changing
-pace; here a read scores for pitch movement, held pauses between sentences and stress on the request's own private key words.
+pace; here a read scores for pitch movement, a natural pace without long pauses, and stress on the request's own private key words.
   synth_r09.py synth PRIVATE_DIR FOLDER SHARD NSHARDS OUTDIR
   synth_r09.py assemble PRIVATE_DIR FOLDER SHARDS_DIR OUTDIR RUN_ID     (the log carries ids and numbers only)"""
 import sys, os, json, pathlib, subprocess
@@ -35,9 +35,9 @@ def score(r, script):
     m = {"spread_st": sp, "range_st": rg, "stress_db": round(float(np.mean(lift)) if lift else 0.0, 2), "stress_found": "%d/%d" % (found, want),
          "held_pauses": sum(1 for g in gaps if g >= 0.4), "longest_pause_s": round(max(gaps or [0.0]), 2), "wpm": al, "para_wpm": wpm, "sim_ref": sim}
     f = []
-    if not 145.0 <= al <= 212.0: f.append("overall_pace")
+    if not 178.0 <= al <= 222.0: f.append("overall_pace")
     if max(wpm.values()) > 260.0: f.append("rushed_paragraph")
-    if m["longest_pause_s"] > 1.6: f.append("dead_air")
+    if m["longest_pause_s"] > 0.7: f.append("dead_air")
     if sim < 0.76: f.append("too_far_from_reference")
     # the hook must lead: livelier than the rest of the read, never stalled mid-line
     part = lambda ks: a[int(max(0.0, pw[ks[0]][0]["s"] - 0.05) * SR):int((pw[ks[-1]][-1]["e"] + 0.05) * SR)]
@@ -48,7 +48,7 @@ def score(r, script):
     if hd < -0.5: f.append("hook_quieter_than_body")
     if hg > 0.5: f.append("hook_stalls")
     m["fails"] = f; r["hook_wpm"] = wpm["P1"]
-    sc = min(sp, 5.0) * 1.5 + min(m["stress_db"], 5.0) * 0.8 + min(m["held_pauses"], 8) * 0.35 - abs(al - 180.0) / 25.0
+    sc = min(sp, 5.0) * 1.5 + min(m["stress_db"], 5.0) * 0.8 + m["held_pauses"] * 0.0 - max(0.0, m["longest_pause_s"] - 0.45) * 4.0 - abs(al - 198.0) / 20.0
     m["score"] = round(sc, 2)
     d = OUT / "deliver" / "all"; d.mkdir(parents=True, exist_ok=True); st = "%s-s%d" % (r["cfg"], r["seed"])
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", r["path"], "-c:a", "flac", "-sample_fmt", "s16", str(d / (st + ".flac"))], check=True)
