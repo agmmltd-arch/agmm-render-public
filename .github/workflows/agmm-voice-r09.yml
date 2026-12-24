@@ -11,7 +11,7 @@ concurrency:
   group: agmm-voice-r09
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: 447b03c5a41775f6a8d80b9d06cbcc17151a93d2
+  PRIVATE_COMMIT: 3b6124885f0a7b4e99c1cbca3a89ffb0538ee2dd
   FOLDER: reel/R09/voice-r6
   SAMREF: reel/R09/voice-r6/ref
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
