@@ -25,6 +25,8 @@ FOLDS = [
     (r"they\s*['’]\s*re|they are", " theyre "),
     (r"claude\s*['’]\s*s", " claudes "),
     (r"cheese[\s\-]*wheel", " cheese wheel "),
+    (r"(?<![a-z])h\.?\s*q\.?(?![a-z])", " hq "),
+    (r"wait[\s\-]*list", " waitlist "),
 ]
 
 
