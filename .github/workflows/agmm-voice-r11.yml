@@ -8,11 +8,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: agmm-voice-r11-r2
+  group: agmm-voice-r12-r2
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: 362b5a2e9929e4c485823de947f6ee4bbc46c031
-  FOLDER: reel/R11/voice-r2-r11
+  PRIVATE_COMMIT: 40371e0d76a4efc0ce102289cfa34f41d5aa6419
+  FOLDER: reel/R11/voice-r2-r12
   SAMREF: reel/R09/voice-r7/ref
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
   VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
