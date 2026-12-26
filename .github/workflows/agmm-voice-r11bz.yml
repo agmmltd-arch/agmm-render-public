@@ -8,11 +8,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: agmm-voice-r11bz
+  group: agmm-voice-r12bz
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: b1caa06af9d907c91866b8758251a992e32fd558
-  FOLDER: reel/R11/voice-bz-r12-9201
+  PRIVATE_COMMIT: 9ccc6404b1d57da3a2289c98811749981fa9532d
+  FOLDER: reel/R11/voice-bz-r12-9301
   SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
   VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        include: [{"shard": 0}, {"shard": 1}, {"shard": 2}, {"shard": 3}, {"shard": 4}, {"shard": 5}, {"shard": 6}, {"shard": 7}, {"shard": 8}, {"shard": 9}, {"shard": 10}, {"shard": 11}, {"shard": 12}, {"shard": 13}, {"shard": 14}, {"shard": 15}, {"shard": 16}, {"shard": 17}]
+        include: [{"shard": 0}, {"shard": 1}, {"shard": 2}, {"shard": 3}, {"shard": 4}, {"shard": 5}, {"shard": 6}, {"shard": 7}, {"shard": 8}, {"shard": 9}, {"shard": 10}, {"shard": 11}]
     env: {PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1'}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -50,7 +50,7 @@ jobs:
           python -c "import torch, torchaudio; print('torch', torch.__version__, 'torchaudio', torchaudio.__version__)"
           grep -m1 "model name" /proc/cpuinfo; nproc
       - name: Synthesize and check (ids and numbers only in this log)
-        run: python .github/scripts/voice-r11bz/synth_r07.py synth private "$FOLDER" "${{ matrix.shard }}" 18 "$RUNNER_TEMP/out"
+        run: python .github/scripts/voice-r11bz/synth_r07.py synth private "$FOLDER" "${{ matrix.shard }}" 12 "$RUNNER_TEMP/out"
       - name: All takes to the operator's key
         if: always()
         run: |
