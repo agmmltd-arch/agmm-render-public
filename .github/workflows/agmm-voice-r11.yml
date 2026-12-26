@@ -8,11 +8,11 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: agmm-voice-r11-r1
+  group: agmm-voice-r11-r2
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: a0e200bd2aa57d0df3d065ccd4f09e8340ae64b6
-  FOLDER: reel/R11/voice-r1
+  PRIVATE_COMMIT: 362b5a2e9929e4c485823de947f6ee4bbc46c031
+  FOLDER: reel/R11/voice-r2-r11
   SAMREF: reel/R09/voice-r7/ref
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
   VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
@@ -25,7 +25,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        include: [{"shard": 0}, {"shard": 1}, {"shard": 2}, {"shard": 3}, {"shard": 4}, {"shard": 5}, {"shard": 6}, {"shard": 7}, {"shard": 8}, {"shard": 9}, {"shard": 10}, {"shard": 11}, {"shard": 12}, {"shard": 13}, {"shard": 14}, {"shard": 15}, {"shard": 16}, {"shard": 17}, {"shard": 18}, {"shard": 19}, {"shard": 20}, {"shard": 21}, {"shard": 22}, {"shard": 23}, {"shard": 24}, {"shard": 25}, {"shard": 26}, {"shard": 27}, {"shard": 28}, {"shard": 29}, {"shard": 30}, {"shard": 31}, {"shard": 32}, {"shard": 33}, {"shard": 34}, {"shard": 35}]
+        include: [{"shard": 0}, {"shard": 1}, {"shard": 2}, {"shard": 3}, {"shard": 4}, {"shard": 5}, {"shard": 6}, {"shard": 7}, {"shard": 8}, {"shard": 9}, {"shard": 10}, {"shard": 11}, {"shard": 12}, {"shard": 13}, {"shard": 14}, {"shard": 15}, {"shard": 16}, {"shard": 17}, {"shard": 18}, {"shard": 19}]
     env: {PYTHONUNBUFFERED: '1', HF_HUB_DISABLE_TELEMETRY: '1'}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -50,7 +50,7 @@ jobs:
           python -c "import torch, torchaudio; print('torch', torch.__version__, 'torchaudio', torchaudio.__version__)"
           grep -m1 "model name" /proc/cpuinfo; nproc
       - name: Synthesize (ids and numbers only in this log)
-        run: python .github/scripts/voice-r11r1/synth_r1.py private "$FOLDER" "${{ matrix.shard }}" "$RUNNER_TEMP/out"
+        run: python .github/scripts/voice-r11r2/synth_r2.py private "$FOLDER" "${{ matrix.shard }}" "$RUNNER_TEMP/out"
       - name: Encrypt the deliverables to the operator's key
         if: always()
         run: |
