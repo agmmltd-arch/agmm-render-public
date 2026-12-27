@@ -9,7 +9,7 @@ for rj in sorted(glob.glob(os.path.join(packs, "*m-" + run, "results.json"))):
     res = json.load(open(rj)); o = res["label"].split("-")[0][-2]; f = {}
     for t in res["takes"]:
         w = t.get("span_wpm")
-        f[t["key"]] = 1.0 if not w else round(min(1.10, max(0.90, min(212.0, max(172.0, w)) / w)), 4)
+        f[t["key"]] = 1.0 if not w else round(min(1.0, max(1.0, min(212.0, max(172.0, w)) / w)), 4)
     T.FACTORS = f; T.LABEL = "R07r1%st" % o; sub = out / ("t" + o)
     T.main(os.path.dirname(rj), sub, run)
     src = sub / "deliver" / "H19B-voice-final.wav"; dst = out / "deliver" / ("R07-read-%s.mp3" % o)
