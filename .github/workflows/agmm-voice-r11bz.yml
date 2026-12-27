@@ -11,8 +11,8 @@ concurrency:
   group: agmm-voice-r13bz
   cancel-in-progress: false
 env:
-  PRIVATE_COMMIT: 812ec13a0406ce219938a0dee26037bd1105c2f4
-  FOLDER: reel/R11/voice-slow-r13-14600
+  PRIVATE_COMMIT: 970e75657ff89d81770d7860b1fb5aab659521f7
+  FOLDER: reel/R11/voice-slow-r13-15800
   SAMREF: voice-free/ref/hashlocked/sam-reference-20260905T152059Z-cdf499.wav
   VOXCPM_COMMIT: 300e4260b509066151d623dc9c0aa922cf82232b
   VOX_REV_FULL: 7936080b41163874f38610f46f438e2c0757f9fd
