@@ -8,7 +8,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: agmm-voice-r11bz
+  group: agmm-voice-r11bz-finish
   cancel-in-progress: false
 env:
   PRIVATE_COMMIT: 1adce4e122b09f7ef7f55bd365b7235f4d24a812
