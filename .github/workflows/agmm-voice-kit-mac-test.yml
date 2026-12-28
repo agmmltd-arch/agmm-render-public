@@ -1,0 +1,52 @@
+name: agmm voice kit mac test
+run-name: agmm voice kit mac test
+on:
+  push:
+    branches: [adam/voice-kit-test]
+    paths: ['.github/workflows/agmm-voice-kit-mac-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    strategy: {fail-fast: false, matrix: {os: [macos-15-intel, ubuntu-24.04]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env: {HF_HUB_DISABLE_TELEMETRY: '1'}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 1, sparse-checkout: .github/scripts}
+      - name: Private checkout, quiet
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "2cadfceb4c41c95654be20126380af04f280feea" "$GITHUB_WORKSPACE/private" voice-kit-test2
+      - name: Machine
+        run: uname -sm; df -h . | tail -1; (sysctl -n hw.memsize machdep.cpu.brand_string || nproc) 2>/dev/null; env | grep -c CONDA || true
+      - name: Set up as the README says
+        run: cd private/voice-kit-test2 && time bash setup.sh
+      - name: Speak
+        run: cd private/voice-kit-test2 && time bash speak.sh --file script.txt out/test.wav && ls -la out && du -sh .tools .model
+      - name: Encrypt
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/rep.pub" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          sed -i.bak 's/^ *//' "$RUNNER_TEMP/rep.pub"
+          mkdir -p "$RUNNER_TEMP/rep"
+          openssl rand -out "$RUNNER_TEMP/k.bin" 32
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/rep.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/key.enc"
+          tar -C private/voice-kit-test2/out -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:"$RUNNER_TEMP/k.bin" -out "$RUNNER_TEMP/rep/pack.tar.enc"
+          rm -f "$RUNNER_TEMP/k.bin"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: "voice-kit-${{ matrix.os }}-REKEY", path: '${{ runner.temp }}/rep', retention-days: 14}
