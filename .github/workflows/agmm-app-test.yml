@@ -1,0 +1,61 @@
+name: agmm app test
+run-name: agmm app test
+on:
+  push:
+    branches: [adam/app-test]
+    paths: ['.github/workflows/agmm-app-test.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.repository == 'agmmltd-arch/agmm-render-public'
+    strategy: {fail-fast: false, matrix: {os: [ubuntu-latest, windows-2025, macos-15]}}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 1, sparse-checkout: .github/scripts}
+      - name: Private checkout, quiet
+        env:
+          DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
+        run: |
+          if command -v cygpath >/dev/null; then export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" GITHUB_WORKSPACE="$(cygpath -u "$GITHUB_WORKSPACE")"; fi
+          bash .github/scripts/voice-top3/quiet_private_checkout.sh "758f96fdb385220af6602853b669baf3e7f5bd5b" "$GITHUB_WORKSPACE/private" app-test
+      - name: Read only pass
+        if: runner.os == 'Linux'
+        run: bash private/app-test/scan.sh "$RUNNER_TEMP/out" || true
+      - name: Test
+        if: runner.os != 'Linux'
+        timeout-minutes: 55
+        env: {APPTEST_LIMIT_S: '2900', PYTHONUTF8: '1'}
+        run: |
+          PY=python3; [ "$RUNNER_OS" = Windows ] && PY=python
+          $PY -m venv "$RUNNER_TEMP/v"; V="$RUNNER_TEMP/v/bin/python"; [ "$RUNNER_OS" = Windows ] && V="$RUNNER_TEMP/v/Scripts/python"
+          "$V" -m pip install -q playwright pillow 2>&1 | tail -1
+          export APPTEST_OUT="$RUNNER_TEMP/out"; "$V" private/app-test/drive.py
+      - name: Encrypt
+        if: always()
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"; mkdir -p rep out
+          cat > rep.pub <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAoxmCwzPvMKHIQGwDhmVp
+          VeRbXQ9NO5BmYNv2Y3jon8i9JHmMYwSA/rvNqvld+k1ZKjXUUkyD6j8P5pOkZpDK
+          qUGeK+FWS/8rI0qwcOj4Gzk8DNCOowixUQzhNEAtj6T0WVmziZliaNkIsEOogc7i
+          /udzfyqL2tyDKDU2/JTRLvdtDaMRYG09pOXPNpIzhDrb3GeYFMwdUr4xbridGldn
+          eLDKrpWovP1wyWcFhBkXOljmoSRytBE1KkNldC7UHfNeVVa/Xwj5p5AZqZYcbnHP
+          QmAWrMl9ymdTLxbahZMHQphkr6X1Ttv8pH0NjsvPpMgy3zmPDhfPD3oBa4I2U6Mw
+          utP0gKQzOOVyPA6aCE7MPbB4lfaagyT7s/l2fjrspOsihfkx5NyqrEo0GgWC6uSW
+          lqAXqb/I/BbPl4BK1cYSaM3by1HOd75Tm4l4DyJHHRkOmnY9ngfDwkCc4hCtADTY
+          GHilRY4yobaiduEbxHctGN1gr7KKQWoSh07IPVCZnXHnAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          openssl rand -out k.bin 32
+          openssl pkeyutl -encrypt -pubin -inkey rep.pub -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in k.bin -out rep/key.enc
+          tar -C out -cf - . | openssl enc -aes-256-cbc -pbkdf2 -salt -pass file:k.bin -out rep/pack.tar.enc
+          rm -f k.bin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with: {name: "app-test-${{ matrix.os }}-REKEY", path: '${{ runner.temp }}/rep', retention-days: 14}
