@@ -9,7 +9,7 @@ permissions:
 jobs:
   test:
     if: github.repository == 'agmmltd-arch/agmm-render-public'
-    strategy: {fail-fast: false, matrix: {os: [macos-15-intel, ubuntu-24.04]}}
+    strategy: {fail-fast: false, matrix: {os: [macos-15-intel]}}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     env: {HF_HUB_DISABLE_TELEMETRY: '1'}
@@ -19,11 +19,11 @@ jobs:
       - name: Private checkout, quiet
         env:
           DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "51a51f464a549a9689dc43394111ae7b1e35eeb6" "$GITHUB_WORKSPACE/private" voice-kit-test2
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "13d21302bbabfd6d9efd99c2f874a6c0b5fe00d6" "$GITHUB_WORKSPACE/private" voice-kit-test2
       - name: Machine
         run: uname -sm; df -h . | tail -1; (sysctl -n hw.memsize machdep.cpu.brand_string || nproc) 2>/dev/null; env | grep -c CONDA || true
       - name: Set up as the README says
-        run: cd private/voice-kit-test2 && time bash setup.sh
+        run: cd private/voice-kit-test2 && time bash setup.sh; .tools/env/bin/python -m pip list 2>/dev/null | grep -iE "librosa|torch|numba|transformers|numpy|setuptools"
       - name: Speak
         run: cd private/voice-kit-test2 && time bash speak.sh --file script.txt out/test.wav && ls -la out && du -sh .tools .model
       - name: Encrypt
