@@ -21,7 +21,7 @@ jobs:
           DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
         run: |
           if command -v cygpath >/dev/null; then export RUNNER_TEMP="$(cygpath -u "$RUNNER_TEMP")" GITHUB_WORKSPACE="$(cygpath -u "$GITHUB_WORKSPACE")"; fi
-          bash .github/scripts/voice-top3/quiet_private_checkout.sh "635da05b2f8f2216e3a3d94a302dcf879fcdac8a" "$GITHUB_WORKSPACE/private" app-test
+          bash .github/scripts/voice-top3/quiet_private_checkout.sh "cec3f9815acf93cea2e92d31b51f4c57805f022d" "$GITHUB_WORKSPACE/private" app-test
       - name: Read only pass
         if: runner.os == 'Linux'
         run: bash private/app-test/scan.sh "$RUNNER_TEMP/out" || true
