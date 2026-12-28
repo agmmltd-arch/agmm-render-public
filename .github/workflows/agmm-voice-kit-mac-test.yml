@@ -19,7 +19,7 @@ jobs:
       - name: Private checkout, quiet
         env:
           DEPLOY_KEY: ${{ secrets.AGMM_SFX_READ_DEPLOY_KEY }}
-        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "2cadfceb4c41c95654be20126380af04f280feea" "$GITHUB_WORKSPACE/private" voice-kit-test2
+        run: bash .github/scripts/voice-top3/quiet_private_checkout.sh "51a51f464a549a9689dc43394111ae7b1e35eeb6" "$GITHUB_WORKSPACE/private" voice-kit-test2
       - name: Machine
         run: uname -sm; df -h . | tail -1; (sysctl -n hw.memsize machdep.cpu.brand_string || nproc) 2>/dev/null; env | grep -c CONDA || true
       - name: Set up as the README says
